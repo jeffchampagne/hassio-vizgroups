@@ -35,7 +35,7 @@ EVENT_MEMBERSHIP_CHANGED = f"{DOMAIN}_membership_changed"
 
 PANEL_PATH = "vizgroups"
 PANEL_ELEMENT = "vizgroups-panel"
-PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=sort2"
+PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=live1"
 PANEL_ICON = "mdi:account-group"
 
 MERGE_REPLACE_USER = "replace_user_condition"

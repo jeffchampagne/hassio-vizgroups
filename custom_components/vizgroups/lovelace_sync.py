@@ -28,6 +28,20 @@ from .sync import apply_binding_to_config, list_visibility_nodes, locators_match
 
 _LOGGER = logging.getLogger(__name__)
 
+OVERVIEW_URL_PATHS = (None, "", "lovelace", "default")
+
+
+def is_overview_url_path(url_path: str | None) -> bool:
+    """Return True when url_path refers to Home Assistant's Overview dashboard."""
+    return url_path in OVERVIEW_URL_PATHS
+
+
+def normalize_dashboard_url_path(url_path: str | None) -> str:
+    """Normalize Overview aliases (None, '', 'default') to 'lovelace'."""
+    if is_overview_url_path(url_path):
+        return "lovelace"
+    return str(url_path)
+
 
 def _mode_str(mode: Any) -> str:
     if mode is None:
@@ -99,11 +113,21 @@ class LovelaceSyncEngine:
         except Exception:  # noqa: BLE001
             return items
 
+        has_explicit_overview = False
+        try:
+            has_explicit_overview = dashboards.get("lovelace") is not None
+        except Exception:  # noqa: BLE001
+            has_explicit_overview = False
+
         def _add(path: str | None, dash: Any) -> None:
-            url = "lovelace" if path in (None, "", "default") else str(path)
+            url = normalize_dashboard_url_path(path)
             if url in seen:
-                # Prefer richer title if we already have the stub Overview entry
+                # Prefer richer title if we already have the stub Overview entry.
+                # When an explicit "lovelace" dashboard exists, ignore the legacy
+                # None/"" entry so its stale title/mode cannot overwrite Overview.
                 if url == "lovelace" and items:
+                    if has_explicit_overview and path != "lovelace":
+                        return
                     cfg = getattr(dash, "config", None) or {}
                     title = (
                         getattr(dash, "title", None)
@@ -197,7 +221,7 @@ class LovelaceSyncEngine:
                 url = item.get("url_path") or item.get("id")
                 if not url:
                     continue
-                url = "lovelace" if url in ("default",) else str(url)
+                url = normalize_dashboard_url_path(url)
                 if url in seen:
                     # Refresh title/mode from registry when richer.
                     for row in items:
@@ -226,21 +250,18 @@ class LovelaceSyncEngine:
     def _get_dashboard(self, url_path: str | None) -> Any:
         """Resolve a dashboard. Do not silently fall back when a specific path was requested."""
         dashboards = self._dashboards()
-        # Default overview
-        if url_path in (None, "", "lovelace", "default"):
-            dashboard = None
-            try:
-                dashboard = dashboards.get(None)
-            except Exception:  # noqa: BLE001
-                dashboard = None
-            if dashboard is None:
+        # Default overview: prefer an explicitly registered "lovelace" dashboard
+        # (.storage/lovelace.lovelace) before falling back to None/"" (.storage/lovelace)
+        # so reads and writes target the same dashboard Home Assistant renders at /lovelace.
+        if is_overview_url_path(url_path):
+            for key in ("lovelace", None, ""):
                 try:
-                    dashboard = dashboards.get("")
+                    dashboard = dashboards.get(key)
                 except Exception:  # noqa: BLE001
                     dashboard = None
-            if dashboard is None:
-                raise HomeAssistantError("Default Lovelace dashboard not found")
-            return dashboard
+                if dashboard is not None:
+                    return dashboard
+            raise HomeAssistantError("Default Lovelace dashboard not found")
 
         try:
             dashboard = dashboards.get(url_path)
@@ -286,8 +307,8 @@ class LovelaceSyncEngine:
         Overview is stored as ``lovelace.lovelace`` on modern HA (not bare
         ``lovelace``). Custom dashboards use ``lovelace.<id>``.
         """
-        is_overview = url_path in (None, "", "lovelace", "default")
-        path = "lovelace" if is_overview else str(url_path)
+        is_overview = is_overview_url_path(url_path)
+        path = normalize_dashboard_url_path(url_path)
         underscored = path.replace("-", "_")
         keys: list[str] = []
         if is_overview:
@@ -356,9 +377,11 @@ class LovelaceSyncEngine:
             raise HomeAssistantError(f"YAML dashboard {filename} is not a mapping")
         return data
 
-    async def async_get_lovelace_config(self, url_path: str | None) -> dict[str, Any]:
+    async def async_get_lovelace_config(
+        self, url_path: str | None, *, force: bool = False
+    ) -> dict[str, Any]:
         """Fetch a dashboard config via lovelace API (storage or yaml), with YAML file fallback."""
-        display = url_path or "lovelace"
+        display = normalize_dashboard_url_path(url_path)
         try:
             dashboard = self._get_dashboard(url_path)
         except HomeAssistantError:
@@ -383,7 +406,7 @@ class LovelaceSyncEngine:
 
         config: dict[str, Any] | None = None
         try:
-            loaded = await dashboard.async_load(False)
+            loaded = await dashboard.async_load(force)
             if isinstance(loaded, dict):
                 config = loaded
         except Exception as err:  # noqa: BLE001
@@ -394,8 +417,10 @@ class LovelaceSyncEngine:
         if mode_val == "yaml" and (
             not isinstance(config, dict) or not isinstance(config.get("views"), list)
         ):
-            filename = self._yaml_filename_for(url_path if url_path not in (None, "", "lovelace", "default") else None, dashboard)
-            if not filename and url_path not in (None, "", "lovelace", "default"):
+            filename = self._yaml_filename_for(
+                None if is_overview_url_path(url_path) else url_path, dashboard
+            )
+            if not filename and not is_overview_url_path(url_path):
                 filename = await self.hass.async_add_executor_job(
                     self._yaml_filename_for, url_path, None
                 )
@@ -423,7 +448,7 @@ class LovelaceSyncEngine:
         if not isinstance(config, dict) or not isinstance(config.get("views"), list):
             # Overview often has no .storage/lovelace yet — return empty rather than hard-fail
             # so the panel can show a clear empty state instead of a WS error.
-            if url_path in (None, "", "lovelace", "default"):
+            if is_overview_url_path(url_path):
                 _LOGGER.info(
                     "Overview has no loadable views; returning empty config for preview"
                 )
@@ -504,15 +529,16 @@ class LovelaceSyncEngine:
     ) -> dict[str, Any]:
         """Sync all (or filtered) bindings. Returns a result summary."""
         do_dry = self.dry_run if dry_run is None else dry_run
-        allow = self.dashboard_allowlist
+        allow = {normalize_dashboard_url_path(p) for p in self.dashboard_allowlist}
+        filter_dash = normalize_dashboard_url_path(dashboard) if dashboard else None
         results: list[dict[str, Any]] = []
         errors: list[str] = []
 
-        # Group bindings by dashboard for fewer loads
+        # Group bindings by normalized dashboard path for fewer loads
         by_dash: dict[str, list[Binding]] = {}
         for binding in self.store.bindings.values():
-            path = binding.dashboard_url_path or "lovelace"
-            if dashboard and path != dashboard:
+            path = normalize_dashboard_url_path(binding.dashboard_url_path)
+            if filter_dash and path != filter_dash:
                 continue
             if allow and path not in allow:
                 continue
@@ -522,9 +548,8 @@ class LovelaceSyncEngine:
         members_by_group = self.store.members_by_group()
 
         for path, bindings in by_dash.items():
-            url_key: str | None = None if path in ("lovelace", "default") else path
             try:
-                config = await self.async_get_lovelace_config(url_key)
+                config = await self.async_get_lovelace_config(path)
             except HomeAssistantError as err:
                 msg = str(err)
                 errors.append(msg)
@@ -577,7 +602,7 @@ class LovelaceSyncEngine:
 
             if dirty and not do_dry:
                 try:
-                    await self.async_save_lovelace_config(url_key, config)
+                    await self.async_save_lovelace_config(path, config)
                 except HomeAssistantError as err:
                     errors.append(str(err))
 

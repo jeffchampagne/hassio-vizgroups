@@ -426,20 +426,22 @@ class GroupsRuntime:
             await self.store.delete_binding(call.data[ATTR_BINDING_ID])
 
         async def debug_dashboard(call: ServiceCall) -> dict[str, Any]:
-            path = call.data.get("dashboard") or call.data.get(ATTR_DASHBOARD) or "lovelace"
-            url_key: str | None = None if path in ("lovelace", "default") else str(path)
+            from .lovelace_sync import normalize_dashboard_url_path
+
+            raw_path = call.data.get("dashboard") or call.data.get(ATTR_DASHBOARD) or "lovelace"
+            path = normalize_dashboard_url_path(str(raw_path))
             dashboards = []
             try:
                 dashboards = self.sync_engine.list_dashboards()
             except Exception as err:  # noqa: BLE001
                 dashboards = [{"error": str(err)}]
             payload: dict[str, Any] = {
-                "requested": path,
-                "url_key": url_key,
+                "requested": raw_path,
+                "url_key": path,
                 "dashboards": dashboards,
             }
             try:
-                config = await self.sync_engine.async_get_lovelace_config(url_key)
+                config = await self.sync_engine.async_get_lovelace_config(path)
                 from .sync import build_dashboard_preview_tree, list_visibility_nodes
 
                 tree = build_dashboard_preview_tree(config)

@@ -1340,7 +1340,7 @@ class VizGroupsPanel extends LitElement {
 
   /** Dashboard title from WS list_dashboards payload; fall back to url_path. */
   _dashboardTitle(urlPath) {
-    const path = urlPath || "lovelace";
+    const path = (!urlPath || urlPath === "default") ? "lovelace" : urlPath;
     const dash = this._dashboards.find((d) => d.url_path === path);
     if (dash?.title) return dash.title;
     if (path === "lovelace") return "Overview";
@@ -2154,7 +2154,7 @@ class VizGroupsPanel extends LitElement {
     await this._loadDashboardPreview(urlPath);
   }
 
-  async _loadDashboardPreview(urlPath) {
+  async _loadDashboardPreview(urlPath, { force = false } = {}) {
     const path = (urlPath || this._bindingDraft?.dashboard_url_path || "").trim();
     if (!path) {
       this._error = "Pick a dashboard first";
@@ -2164,10 +2164,24 @@ class VizGroupsPanel extends LitElement {
     this._error = "";
     this._pickerStep = "preview";
     try {
-      const result = await this.hass.connection.sendMessagePromise({
+      const msg = {
         type: `${DOMAIN}/dashboard_nodes`,
         dashboard_url_path: path,
-      });
+      };
+      if (force) msg.force = true;
+      let result;
+      try {
+        result = await this.hass.connection.sendMessagePromise(msg);
+      } catch (err) {
+        if (force && err?.code === "invalid_format") {
+          result = await this.hass.connection.sendMessagePromise({
+            type: `${DOMAIN}/dashboard_nodes`,
+            dashboard_url_path: path,
+          });
+        } else {
+          throw err;
+        }
+      }
       this._nodes = result?.nodes || [];
       let tree = result?.tree || [];
       if (!tree.length && this._nodes.length) {
@@ -2429,7 +2443,7 @@ class VizGroupsPanel extends LitElement {
     const loc = binding.locator || {};
     this._bindingDraft = {
       binding_id: binding.id,
-      dashboard_url_path: binding.dashboard_url_path || "lovelace",
+      dashboard_url_path: (!binding.dashboard_url_path || binding.dashboard_url_path === "default") ? "lovelace" : binding.dashboard_url_path,
       include: [...(binding.expression?.include || [])],
       exclude: [...(binding.expression?.exclude || [])],
       label: this._displayLabel(binding.label || ""),
@@ -2472,7 +2486,7 @@ class VizGroupsPanel extends LitElement {
       return;
     }
     const locator = this._normalizeLocator(d.locator || {});
-    const dashboard = d.dashboard_url_path || "lovelace";
+    const dashboard = (!d.dashboard_url_path || d.dashboard_url_path === "default") ? "lovelace" : d.dashboard_url_path;
     const refreshAudit =
       this._refreshAuditAfterSave
       || (this._auditReport
@@ -2988,7 +3002,7 @@ class VizGroupsPanel extends LitElement {
           <span class="title">${this._bindingDraft?.dashboard_url_path}</span>
           <span class="spacer"></span>
           <button class="btn btn-ghost btn-sm" type="button" ?disabled=${this._nodesBusy}
-            @click=${() => this._loadDashboardPreview()}>Refresh</button>
+            @click=${() => this._loadDashboardPreview(undefined, { force: true })}>Refresh</button>
         </div>
         <div class="view-tabs">
           ${tree.map((v, idx) => {
@@ -3083,7 +3097,7 @@ class VizGroupsPanel extends LitElement {
       <div class="bind-sheet">
         <div class="toolbar" style="margin:0 0 10px">
           <button class="btn btn-ghost btn-sm" type="button"
-            @click=${() => (this._pickerStep = "preview")}>← Back to preview</button>
+            @click=${() => this._loadDashboardPreview()}>← Back to preview</button>
           <span class="spacer"></span>
         </div>
         <h3>Who can see this?</h3>
@@ -3173,7 +3187,7 @@ class VizGroupsPanel extends LitElement {
             ${editing ? "Save & sync" : "Save visibility"}
           </button>
           <button class="btn btn-ghost" type="button"
-            @click=${() => (this._pickerStep = "preview")}>Select a different element</button>
+            @click=${() => this._loadDashboardPreview()}>Select a different element</button>
           <button class="btn btn-ghost" type="button"
             @click=${() => { this._bindingDraft = null; this._refreshAuditAfterSave = false; this._resetNodeBrowser(); }}>Cancel</button>
         </div>

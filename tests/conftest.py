@@ -28,6 +28,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha = types.ModuleType("homeassistant")
     core = types.ModuleType("homeassistant.core")
     core.HomeAssistant = type("HomeAssistant", (), {})
+    core.callback = lambda fn: fn
     exceptions = types.ModuleType("homeassistant.exceptions")
 
     class HomeAssistantError(Exception):
@@ -42,19 +43,51 @@ def _ensure_homeassistant_stubs() -> None:
             pass
 
     storage.Store = Store
+    cv = types.ModuleType("homeassistant.helpers.config_validation")
+    cv.boolean = bool
     config = types.ModuleType("homeassistant.config")
     config.load_yaml_config_file = lambda path: {}
+
+    components = types.ModuleType("homeassistant.components")
+    panel_custom = types.ModuleType("homeassistant.components.panel_custom")
+    http = types.ModuleType("homeassistant.components.http")
+    http.StaticPathConfig = type("StaticPathConfig", (), {"__init__": lambda self, *a, **kw: None})
+    websocket_api = types.ModuleType("homeassistant.components.websocket_api")
+    websocket_api.ActiveConnection = type("ActiveConnection", (), {})
+    websocket_api.async_register_command = lambda hass, handler: None
+    websocket_api.event_message = lambda msg_id, event: {"id": msg_id, "type": "event", "event": event}
+
+    def _ws_cmd(schema):
+        def _dec(fn):
+            fn._ws_schema = schema
+            return fn
+        return _dec
+
+    websocket_api.websocket_command = _ws_cmd
+    websocket_api.require_admin = lambda fn: fn
+    websocket_api.async_response = lambda fn: fn
 
     sys.modules["homeassistant"] = ha
     sys.modules["homeassistant.core"] = core
     sys.modules["homeassistant.exceptions"] = exceptions
     sys.modules["homeassistant.helpers"] = helpers
     sys.modules["homeassistant.helpers.storage"] = storage
+    sys.modules["homeassistant.helpers.config_validation"] = cv
     sys.modules["homeassistant.config"] = config
+    sys.modules["homeassistant.components"] = components
+    sys.modules["homeassistant.components.panel_custom"] = panel_custom
+    sys.modules["homeassistant.components.http"] = http
+    sys.modules["homeassistant.components.websocket_api"] = websocket_api
     ha.core = core
     ha.exceptions = exceptions
     ha.helpers = helpers
+    helpers.storage = storage
+    helpers.config_validation = cv
     ha.config = config
+    ha.components = components
+    components.panel_custom = panel_custom
+    components.http = http
+    components.websocket_api = websocket_api
 
     if "yaml" not in sys.modules:
         yaml_mod = types.ModuleType("yaml")
@@ -78,3 +111,4 @@ _load("vizgroups.models", PKG / "models.py")
 _load("vizgroups.sync", PKG / "sync.py")
 _load("vizgroups.store", PKG / "store.py")
 _load("vizgroups.lovelace_sync", PKG / "lovelace_sync.py")
+_load("vizgroups.panel", PKG / "panel.py")
