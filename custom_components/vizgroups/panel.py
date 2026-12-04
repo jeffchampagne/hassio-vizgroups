@@ -24,6 +24,7 @@ from .const import (
     PANEL_MODULE_URL,
     PANEL_PATH,
 )
+from .lovelace_sync import normalize_dashboard_url_path
 from .membership import MEMBER_TYPE_GROUP, MEMBER_TYPE_USER, flatten_group_users
 from .models import GroupExpression, Locator, new_binding, new_group, utcnow_iso
 from .schemas import ws_save_group_schema
@@ -248,7 +249,7 @@ async def _async_backfill_binding_breadcrumbs(runtime: Any) -> bool:
 
     by_dash: dict[str, list[Any]] = {}
     for binding in runtime.store.bindings.values():
-        path = binding.dashboard_url_path or "lovelace"
+        path = normalize_dashboard_url_path(binding.dashboard_url_path)
         by_dash.setdefault(path, []).append(binding)
 
     changed = False
@@ -268,9 +269,8 @@ async def _async_backfill_binding_breadcrumbs(runtime: Any) -> bool:
             changed = True
 
     for path, bindings in by_dash.items():
-        url_key: str | None = None if path in ("lovelace", "default") else path
         try:
-            config = await runtime.sync_engine.async_get_lovelace_config(url_key)
+            config = await runtime.sync_engine.async_get_lovelace_config(path)
         except Exception:  # noqa: BLE001
             continue
         nodes = list_visibility_nodes(config)
@@ -584,9 +584,10 @@ async def ws_save_binding(
         include=include, exclude=list(msg.get("exclude") or [])
     )
     locator = Locator.from_dict(msg["locator"])
+    dashboard_path = normalize_dashboard_url_path(msg["dashboard_url_path"])
     if existing:
         existing.expression = expression
-        existing.dashboard_url_path = msg["dashboard_url_path"]
+        existing.dashboard_url_path = dashboard_path
         existing.locator = locator
         existing.merge_mode = msg.get("merge_mode") or existing.merge_mode
         if "fingerprint" in msg:
@@ -601,7 +602,7 @@ async def ws_save_binding(
     else:
         binding = new_binding(
             expression=expression,
-            dashboard_url_path=msg["dashboard_url_path"],
+            dashboard_url_path=dashboard_path,
             locator=locator,
             merge_mode=msg.get("merge_mode") or MERGE_ENSURE_USER_BRANCH,
             fingerprint=msg.get("fingerprint") or "",
@@ -664,6 +665,7 @@ async def ws_sync(
     {
         vol.Required("type"): f"{DOMAIN}/dashboard_nodes",
         vol.Required("dashboard_url_path"): str,
+        vol.Optional("force", default=False): cv.boolean,
     }
 )
 @websocket_api.require_admin
@@ -674,10 +676,12 @@ async def ws_dashboard_nodes(
     msg: dict[str, Any],
 ) -> None:
     runtime = _runtime(hass)
-    path = msg["dashboard_url_path"]
-    url_key: str | None = None if path in ("lovelace", "default") else path
+    path = normalize_dashboard_url_path(msg["dashboard_url_path"])
+    force = bool(msg.get("force", False))
     try:
-        config = await runtime.sync_engine.async_get_lovelace_config(url_key)
+        config = await runtime.sync_engine.async_get_lovelace_config(
+            path, force=force
+        )
     except Exception as err:  # noqa: BLE001
         connection.send_error(msg["id"], "dashboard_error", str(err))
         return
@@ -711,6 +715,7 @@ async def ws_dashboard_nodes(
     {
         vol.Required("type"): f"{DOMAIN}/visibility_audit",
         vol.Required("dashboard_url_path"): str,
+        vol.Optional("force", default=False): cv.boolean,
     }
 )
 @websocket_api.require_admin
@@ -722,10 +727,12 @@ async def ws_visibility_audit(
 ) -> None:
     """Scan a dashboard for condition:user visibility vs Viz Groups bindings."""
     runtime = _runtime(hass)
-    path = msg["dashboard_url_path"]
-    url_key: str | None = None if path in ("lovelace", "default") else path
+    path = normalize_dashboard_url_path(msg["dashboard_url_path"])
+    force = bool(msg.get("force", False))
     try:
-        config = await runtime.sync_engine.async_get_lovelace_config(url_key)
+        config = await runtime.sync_engine.async_get_lovelace_config(
+            path, force=force
+        )
     except Exception as err:  # noqa: BLE001
         connection.send_error(msg["id"], "dashboard_error", str(err))
         return
