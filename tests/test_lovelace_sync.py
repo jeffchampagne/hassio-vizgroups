@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
-from vizgroups.const import DOMAIN
+from vizgroups.const import DOMAIN, INCLUDE_MODE_ALL
 from vizgroups.lovelace_sync import LovelaceSyncEngine
 from vizgroups.models import Binding, GroupExpression, Locator
 from vizgroups.panel import (
@@ -710,4 +710,31 @@ def test_panel_ws_editor_and_audit_fallback_to_none_only(tmp_path: Path) -> None
         assert audit_payload["summary"]["outside"] == 2
 
     asyncio.run(_run())
+
+
+def test_compute_users_for_binding_respects_include_mode(tmp_path: Path) -> None:
+    """Sync uses OR by default; include_mode=all opts into intersection."""
+    members = {
+        "teachers": ["u1", "u2", "u3"],
+        "staff": ["u2", "u3", "u4"],
+    }
+    engine = _engine(tmp_path)
+    engine.store.members_by_group.return_value = members
+
+    or_binding = Binding(
+        id="b-or",
+        expression=GroupExpression(include=["teachers", "staff"]),
+        dashboard_url_path="lovelace",
+        locator=Locator(kind="card", view_index=0, card_index=0),
+    )
+    and_binding = Binding(
+        id="b-and",
+        expression=GroupExpression(
+            include=["teachers", "staff"], include_mode=INCLUDE_MODE_ALL
+        ),
+        dashboard_url_path="lovelace",
+        locator=Locator(kind="card", view_index=0, card_index=1),
+    )
+    assert engine.compute_users_for_binding(or_binding) == ["u1", "u2", "u3", "u4"]
+    assert engine.compute_users_for_binding(and_binding) == ["u2", "u3"]
 

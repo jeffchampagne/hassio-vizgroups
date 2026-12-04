@@ -35,12 +35,19 @@ EVENT_MEMBERSHIP_CHANGED = f"{DOMAIN}_membership_changed"
 
 PANEL_PATH = "vizgroups"
 PANEL_ELEMENT = "vizgroups-panel"
-PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=live1"
+PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=include-or1"
 PANEL_ICON = "mdi:account-group"
 
 MERGE_REPLACE_USER = "replace_user_condition"
 MERGE_ENSURE_USER_BRANCH = "ensure_user_branch"
 MERGE_MODES = (MERGE_REPLACE_USER, MERGE_ENSURE_USER_BRANCH)
+
+# Include-group combine mode for a binding expression.
+# "any" = union (OR, default); "all" = intersection (AND).
+# Keep in sync with membership.INCLUDE_MODE_*.
+INCLUDE_MODE_ANY = "any"
+INCLUDE_MODE_ALL = "all"
+INCLUDE_MODES = (INCLUDE_MODE_ANY, INCLUDE_MODE_ALL)
 
 LOCATOR_KINDS = ("view", "section", "card", "other")
 

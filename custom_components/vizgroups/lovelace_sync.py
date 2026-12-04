@@ -89,6 +89,7 @@ class LovelaceSyncEngine:
             members_by_group
             if members_by_group is not None
             else self.store.members_by_group(),
+            include_mode=getattr(binding.expression, "include_mode", None),
             normalize_duplicates=self.normalize_duplicates,
         )
 

@@ -10,9 +10,11 @@ from uuid import uuid4
 
 from .const import LOCATOR_KINDS, MERGE_ENSURE_USER_BRANCH, MERGE_MODES
 from .membership import (
+    INCLUDE_MODE_ANY,
     MEMBER_TYPE_GROUP,
     MEMBER_TYPE_USER,
     members_from_legacy,
+    normalize_include_mode,
     normalize_members,
 )
 
@@ -142,15 +144,20 @@ def _member_refs_from_dicts(refs: list[dict[str, str]]) -> list[MemberRef]:
 
 @dataclass
 class GroupExpression:
-    """AND include groups + NOT exclude groups."""
+    """Include groups (OR by default, optional AND) + NOT exclude groups."""
 
     include: list[str] = field(default_factory=list)
     exclude: list[str] = field(default_factory=list)
+    include_mode: str = INCLUDE_MODE_ANY
+
+    def __post_init__(self) -> None:
+        self.include_mode = normalize_include_mode(self.include_mode)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "include": list(self.include),
             "exclude": list(self.exclude),
+            "include_mode": normalize_include_mode(self.include_mode),
         }
 
     @classmethod
@@ -159,6 +166,8 @@ class GroupExpression:
         return cls(
             include=[str(g) for g in (data.get("include") or []) if g],
             exclude=[str(g) for g in (data.get("exclude") or []) if g],
+            # Missing/legacy field → OR (union); unknown values also fall back to any.
+            include_mode=normalize_include_mode(data.get("include_mode")),
         )
 
 

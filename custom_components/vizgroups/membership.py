@@ -8,6 +8,11 @@ MEMBER_TYPE_USER = "user"
 MEMBER_TYPE_GROUP = "group"
 MEMBER_TYPES = (MEMBER_TYPE_USER, MEMBER_TYPE_GROUP)
 
+# Include-group combine mode (kept here so membership tests need no HA const).
+INCLUDE_MODE_ANY = "any"
+INCLUDE_MODE_ALL = "all"
+INCLUDE_MODES = (INCLUDE_MODE_ANY, INCLUDE_MODE_ALL)
+
 
 def normalize_user_ids(user_ids: Iterable[str], *, normalize_duplicates: bool = True) -> list[str]:
     """Dedupe and stably sort user ids."""
@@ -161,30 +166,52 @@ def flatten_all_groups(
     return {gid: flatten_group_users(gid, members_tree) for gid in members_tree}
 
 
+def normalize_include_mode(value: str | None) -> str:
+    """Return a valid include mode; missing/unknown → ``any`` (OR / union)."""
+    mode = str(value or INCLUDE_MODE_ANY).strip().lower()
+    if mode not in INCLUDE_MODES:
+        return INCLUDE_MODE_ANY
+    return mode
+
+
 def effective_users(
     include_group_ids: Iterable[str],
     exclude_group_ids: Iterable[str],
     members_by_group: Mapping[str, Iterable[str]],
     *,
+    include_mode: str | None = INCLUDE_MODE_ANY,
     normalize_duplicates: bool = True,
 ) -> list[str]:
-    """Compute ∩(include) − ∪(exclude). Empty include → fail-closed empty set.
+    """Compute include − ∪(exclude). Empty include → fail-closed empty set.
+
+    Include combine mode:
+    - ``any`` (default): ∪(include) — user in any selected include group
+    - ``all``: ∩(include) — user must be in every selected include group
 
     ``members_by_group`` must already be flattened to user ids per group
     (see ``flatten_all_groups`` / ``GroupsStore.members_by_group``).
     """
     include = [str(g) for g in include_group_ids if g]
     exclude = [str(g) for g in exclude_group_ids if g]
+    mode = normalize_include_mode(include_mode)
 
     if not include:
         return []
 
-    intersection: set[str] | None = None
-    for gid in include:
-        members = set(normalize_user_ids(members_by_group.get(gid, []), normalize_duplicates=True))
-        intersection = members if intersection is None else (intersection & members)
-
-    result = intersection or set()
+    if mode == INCLUDE_MODE_ALL:
+        result: set[str] | None = None
+        for gid in include:
+            members = set(
+                normalize_user_ids(members_by_group.get(gid, []), normalize_duplicates=True)
+            )
+            result = members if result is None else (result & members)
+        result = result or set()
+    else:
+        result = set()
+        for gid in include:
+            result |= set(
+                normalize_user_ids(members_by_group.get(gid, []), normalize_duplicates=True)
+            )
 
     excluded: set[str] = set()
     for gid in exclude:

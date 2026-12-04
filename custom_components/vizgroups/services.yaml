@@ -123,6 +123,17 @@ bind_element:
     exclude:
       selector:
         object:
+    include_mode:
+      name: Include mode
+      description: Combine include groups with OR (any) or AND (all). Default any.
+      example: any
+      selector:
+        select:
+          options:
+            - label: Any selected group (OR)
+              value: any
+            - label: All selected groups (AND)
+              value: all
     locator:
       required: true
       selector:
