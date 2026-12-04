@@ -1353,6 +1353,45 @@ class VizGroupsPanel extends LitElement {
     return g?.name || groupId;
   }
 
+  /** Friendly user name; fall back to id. */
+  _userName(userId) {
+    const u = (this._users || []).find((x) => this._normId(x.id) === this._normId(userId));
+    return u?.name || userId;
+  }
+
+  /**
+   * Live effective users for the binding draft: ∪ or ∩ of include groups,
+   * minus ∪ of exclude groups (mirrors backend effective_users).
+   */
+  _draftEffectiveUsers(draft = this._bindingDraft) {
+    const includeIds = draft?.include || [];
+    const excludeIds = draft?.exclude || [];
+    if (!includeIds.length) return [];
+
+    const mode = draft?.include_mode === "all" ? "all" : "any";
+    let result = null;
+    for (const gid of includeIds) {
+      const members = new Set(this._effectiveUserIdsForGroup(gid));
+      if (result == null) {
+        result = members;
+      } else if (mode === "all") {
+        result = new Set([...result].filter((id) => members.has(id)));
+      } else {
+        for (const id of members) result.add(id);
+      }
+    }
+    result = result || new Set();
+
+    for (const gid of excludeIds) {
+      for (const id of this._effectiveUserIdsForGroup(gid)) {
+        result.delete(id);
+      }
+    }
+    return [...result].sort((a, b) =>
+      this._userName(a).localeCompare(this._userName(b), undefined, { sensitivity: "base" })
+    );
+  }
+
   _initials(name) {
     const parts = String(name || "?").trim().split(/\s+/).slice(0, 2);
     return parts.map((p) => p[0]?.toUpperCase() || "").join("") || "?";
@@ -2341,6 +2380,7 @@ class VizGroupsPanel extends LitElement {
       dashboard_url_path: (this._dashboards[0]?.url_path) || "lovelace",
       include: [],
       exclude: [],
+      include_mode: "any",
       label: "",
       breadcrumb: "",
       locator: { kind: "card", view_index: 0, section_index: 0, card_index: 0 },
@@ -2397,6 +2437,7 @@ class VizGroupsPanel extends LitElement {
       dashboard_url_path: dashboard,
       include: [],
       exclude: [],
+      include_mode: "any",
       label: this._displayLabel(row.label || ""),
       breadcrumb: this._displayLabel(row.breadcrumb || ""),
       locator: this._normalizeLocator(loc),
@@ -2446,6 +2487,7 @@ class VizGroupsPanel extends LitElement {
       dashboard_url_path: (!binding.dashboard_url_path || binding.dashboard_url_path === "default") ? "lovelace" : binding.dashboard_url_path,
       include: [...(binding.expression?.include || [])],
       exclude: [...(binding.expression?.exclude || [])],
+      include_mode: binding.expression?.include_mode === "all" ? "all" : "any",
       label: this._displayLabel(binding.label || ""),
       breadcrumb: this._displayLabel(binding.breadcrumb || ""),
       locator: this._normalizeLocator(loc),
@@ -2496,6 +2538,7 @@ class VizGroupsPanel extends LitElement {
       dashboard_url_path: dashboard,
       include: d.include,
       exclude: d.exclude || [],
+      include_mode: d.include_mode === "all" ? "all" : "any",
       locator,
       merge_mode: d.merge_mode || "ensure_user_branch",
       fingerprint: d.fingerprint || "",
@@ -3093,6 +3136,9 @@ class VizGroupsPanel extends LitElement {
     const include = new Set(d.include || []);
     const exclude = new Set(d.exclude || []);
     const editing = !!d.binding_id;
+    const includeMode = d.include_mode === "all" ? "all" : "any";
+    const effectiveIds = this._draftEffectiveUsers(d);
+    const multiInclude = (d.include || []).length > 1;
     return html`
       <div class="bind-sheet">
         <div class="toolbar" style="margin:0 0 10px">
@@ -3107,6 +3153,11 @@ class VizGroupsPanel extends LitElement {
         </p>
         <div class="field">
           <h4>These groups can see this dashboard element.</h4>
+          <p class="hint" style="margin:6px 0 0">
+            ${includeMode === "all"
+              ? "Users must belong to every selected group (AND)."
+              : "Users in any selected group can see it (OR)."}
+          </p>
           <div class="group-chip-grid" style="margin-top:8px">
             ${this._groups.length
               ? this._groups.map(
@@ -3119,6 +3170,24 @@ class VizGroupsPanel extends LitElement {
               : html`<span class="hint">Create a group first.</span>`}
           </div>
         </div>
+        ${(d.include || []).length
+          ? html`<div class="effective-preview" style="margin-top:12px">
+              <div class="k">
+                ${effectiveIds.length
+                  ? `Will be visible to ${effectiveIds.length} user${effectiveIds.length === 1 ? "" : "s"}`
+                  : "Will be hidden for everyone (no effective users)"}
+              </div>
+              ${effectiveIds.length
+                ? html`<div class="chip-row" style="margin-top:8px">
+                    ${effectiveIds.map(
+                      (id) => html`<span class="pill" title=${id}>${this._userName(id)}</span>`
+                    )}
+                  </div>`
+                : html`<p class="hint" style="margin:6px 0 0">
+                    Add members to the selected groups, or switch include mode under Advanced.
+                  </p>`}
+            </div>`
+          : nothing}
         <details class="exclude-toggle" ?open=${this._excludeOpen}
           @toggle=${(e) => (this._excludeOpen = e.target.open)}>
           <summary>Exclude groups</summary>
@@ -3135,10 +3204,28 @@ class VizGroupsPanel extends LitElement {
             </div>
           </div>
         </details>
-        <details class="advanced" ?open=${this._advancedLocatorOpen}
+        <details class="advanced" ?open=${this._advancedLocatorOpen || includeMode === "all"}
           @toggle=${(e) => (this._advancedLocatorOpen = e.target.open)}>
-          <summary>Advanced</summary>
+          <summary>Advanced${includeMode === "all" ? " · AND include" : ""}</summary>
           <div class="field" style="margin-top:12px">
+            <label>Include mode</label>
+            <select .value=${includeMode}
+              @change=${(e) => (this._bindingDraft = {
+                ...d,
+                include_mode: e.target.value === "all" ? "all" : "any",
+              })}>
+              <option value="any">Any selected group (OR)</option>
+              <option value="all">All selected groups (AND)</option>
+            </select>
+            <p class="hint" style="margin:6px 0 0">
+              ${includeMode === "all"
+                ? (multiInclude
+                  ? "Only users who are in every include group will see this element."
+                  : "AND only matters when more than one include group is selected.")
+                : "Default. Selecting multiple include groups unions their members."}
+            </p>
+          </div>
+          <div class="field">
             <label>Label (optional)</label>
             <input .value=${d.label || ""}
               @input=${(e) => (this._bindingDraft = { ...d, label: e.target.value })}

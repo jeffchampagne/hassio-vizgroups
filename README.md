@@ -15,7 +15,7 @@ Open the **Viz Groups** item in the Home Assistant sidebar (admins only). The pa
 - Create **groups** with friendly names and optional icons
 - Add **members**: Home Assistant users and other groups (nested groups)
 - **Manage visibility** for dashboard elements with a visual picker
-- Require membership in **all** chosen include groups (AND), and optionally hide for exclude groups (NOT)
+- Show elements to users in **any** chosen include group (OR by default), with an Advanced option for AND; optionally hide for exclude groups (NOT)
 - **Audit** dashboards for existing people-visibility rules and **Convert** manual ones into Viz Groups
 - Use group membership in **automations and templates** (advanced)
 
@@ -98,12 +98,16 @@ The managed-elements table is sortable by **Element**, **Dashboard**, and **Stat
 
 ### How include and exclude work
 
-- **Include** (required): the signed-in user must be in **every** include group you selected (AND).
+- **Include** (required): by default, the signed-in user can be in **any** of the include groups you selected (OR / union). Under **Advanced → Include mode**, you can switch that element to **all** selected groups (AND / intersection).
 - **Exclude** (optional): the user must **not** be in any exclude group (NOT).
 
-Example: include `Teachers` and `Staff`, exclude `Guests` → only people in both Teachers and Staff, and not in Guests, see the element.
+Example (default OR): include `Teachers` and `Staff`, exclude `Guests` → anyone in Teachers or Staff, and not in Guests, sees the element.
 
-If the include set ends up with no users (for example an empty group), the element stays hidden for everyone.
+Example (AND mode): same groups with include mode set to **all** → only people in both Teachers and Staff, and not in Guests, see the element.
+
+The editor shows a live preview of who will see the element before you save.
+
+If the include set ends up with no users (for example an empty group, or AND of groups with no overlap), the element stays hidden for everyone.
 
 ### Visibility audit and Convert
 
@@ -158,7 +162,7 @@ YAML-mode dashboards work when Viz Groups can find a writable YAML path. Otherwi
 Sync updates the people/user visibility rules that Viz Groups manages. It:
 
 1. Flattens each group (users + nested groups), skipping cycles.
-2. Takes the intersection of all include groups (AND).
+2. Combines include groups: union (OR / `any`, default) or intersection (AND / `all`) per the binding’s `include_mode`.
 3. Removes everyone in any exclude group (NOT).
 4. Writes a `condition: user` rule with that user list — including an empty list when nobody should see it.
 

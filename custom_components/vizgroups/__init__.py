@@ -29,6 +29,8 @@ from .const import (
     DEFAULT_AUTO_SYNC,
     DOMAIN,
     EVENT_MEMBERSHIP_CHANGED,
+    INCLUDE_MODE_ANY,
+    INCLUDE_MODES,
     MERGE_ENSURE_USER_BRANCH,
     MERGE_MODES,
     NAME,
@@ -410,7 +412,9 @@ class GroupsRuntime:
                 raise ValueError("At least one include group is required")
             binding = new_binding(
                 expression=GroupExpression(
-                    include=include, exclude=list(call.data.get(ATTR_EXCLUDE) or [])
+                    include=include,
+                    exclude=list(call.data.get(ATTR_EXCLUDE) or []),
+                    include_mode=call.data.get("include_mode") or INCLUDE_MODE_ANY,
                 ),
                 dashboard_url_path=call.data["dashboard_url_path"],
                 locator=Locator.from_dict(call.data["locator"]),
@@ -555,6 +559,9 @@ class GroupsRuntime:
                     vol.Required("include"): vol.All(cv.ensure_list, [cv.string]),
                     vol.Optional("exclude", default=[]): vol.All(
                         cv.ensure_list, [cv.string]
+                    ),
+                    vol.Optional("include_mode", default=INCLUDE_MODE_ANY): vol.In(
+                        list(INCLUDE_MODES)
                     ),
                     vol.Required("locator"): dict,
                     vol.Optional("merge_mode"): vol.In(list(MERGE_MODES)),

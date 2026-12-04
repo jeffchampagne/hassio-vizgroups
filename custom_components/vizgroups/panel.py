@@ -16,6 +16,8 @@ from .const import (
     CONF_AUTO_SYNC,
     DEFAULT_AUTO_SYNC,
     DOMAIN,
+    INCLUDE_MODE_ANY,
+    INCLUDE_MODES,
     MERGE_ENSURE_USER_BRANCH,
     MERGE_MODES,
     NAME,
@@ -557,6 +559,7 @@ async def ws_delete_group(
         vol.Required("dashboard_url_path"): str,
         vol.Required("include"): [str],
         vol.Optional("exclude"): [str],
+        vol.Optional("include_mode"): vol.In(list(INCLUDE_MODES)),
         vol.Required("locator"): dict,
         vol.Optional("merge_mode"): vol.In(list(MERGE_MODES)),
         vol.Optional("fingerprint"): str,
@@ -581,7 +584,9 @@ async def ws_save_binding(
     binding_id = (msg.get("binding_id") or "").strip() or None
     existing = runtime.store.get_binding(binding_id) if binding_id else None
     expression = GroupExpression(
-        include=include, exclude=list(msg.get("exclude") or [])
+        include=include,
+        exclude=list(msg.get("exclude") or []),
+        include_mode=msg.get("include_mode") or INCLUDE_MODE_ANY,
     )
     locator = Locator.from_dict(msg["locator"])
     dashboard_path = normalize_dashboard_url_path(msg["dashboard_url_path"])
