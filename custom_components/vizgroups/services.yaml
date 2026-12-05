@@ -19,6 +19,17 @@ create_group:
       example: mdi:account-group
       selector:
         icon:
+    kind:
+      name: Kind
+      description: Role (people) or permission/Access (dashboard visibility).
+      example: role
+      selector:
+        select:
+          options:
+            - label: Role
+              value: role
+            - label: Access (permission)
+              value: permission
     member_user_ids:
       name: User members
       description: Home Assistant user IDs (direct members).
@@ -53,6 +64,16 @@ update_group:
     icon:
       selector:
         icon:
+    kind:
+      name: Kind
+      description: Role (people) or permission/Access (dashboard visibility).
+      selector:
+        select:
+          options:
+            - label: Role
+              value: role
+            - label: Access (permission)
+              value: permission
     member_user_ids:
       selector:
         object:

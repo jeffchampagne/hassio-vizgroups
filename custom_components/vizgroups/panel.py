@@ -27,7 +27,13 @@ from .const import (
     PANEL_PATH,
 )
 from .lovelace_sync import normalize_dashboard_url_path
-from .membership import MEMBER_TYPE_GROUP, MEMBER_TYPE_USER, flatten_group_users
+from .membership import (
+    MEMBER_TYPE_GROUP,
+    MEMBER_TYPE_USER,
+    flatten_group_users,
+    normalize_kind,
+    sensor_entity_id,
+)
 from .models import GroupExpression, Locator, new_binding, new_group, utcnow_iso
 from .schemas import ws_save_group_schema
 from .sync import (
@@ -346,6 +352,7 @@ def panel_snapshot(hass: HomeAssistant) -> dict[str, Any]:
                         "id": member.id,
                         "name": (nested.name if nested else None) or member.id,
                         "icon": (nested.icon if nested else None) or "mdi:account-group",
+                        "kind": nested.kind if nested else None,
                         "missing": nested is None,
                     }
                 )
@@ -382,6 +389,11 @@ def panel_snapshot(hass: HomeAssistant) -> dict[str, Any]:
         groups.append(
             {
                 **group.to_dict(),
+                # Explicit null so the panel can tell untyped from missing key.
+                "kind": group.kind,
+                "sensor_entity_id": sensor_entity_id(
+                    group.id, group.kind, domain=DOMAIN
+                ),
                 # Typed rows for UI (users + nested groups, direct membership).
                 "members": member_rows + nested_group_rows,
                 "member_count": len(group.members),
@@ -484,6 +496,13 @@ async def ws_save_group(
     runtime = _runtime(hass)
     group_id = (msg.get("group_id") or "").strip() or None
     previous_id = (msg.get("previous_group_id") or "").strip() or None
+    kind_provided = "kind" in msg
+    kind_value = normalize_kind(msg.get("kind")) if kind_provided else None
+
+    def _apply_kind(group: Any) -> None:
+        if kind_provided:
+            runtime.store.apply_kind(group, kind_value)
+
     # Rename when editing an existing group to a new id.
     if previous_id and group_id and previous_id != group_id:
         try:
@@ -496,6 +515,7 @@ async def ws_save_group(
         existing.icon = (
             msg.get("icon") or existing.icon or "mdi:account-group"
         ).strip()
+        _apply_kind(existing)
         _apply_ws_members(runtime, existing, msg)
         existing.updated = utcnow_iso()
         await runtime.store.upsert_group(existing)
@@ -508,6 +528,7 @@ async def ws_save_group(
             existing.icon = (
                 msg.get("icon") or existing.icon or "mdi:account-group"
             ).strip()
+            _apply_kind(existing)
             _apply_ws_members(runtime, existing, msg)
             existing.updated = utcnow_iso()
             await runtime.store.upsert_group(existing)
@@ -517,6 +538,7 @@ async def ws_save_group(
                 group_id=group_id,
                 description=(msg.get("description") or "").strip(),
                 icon=(msg.get("icon") or "mdi:account-group").strip(),
+                kind=kind_value if kind_provided else None,
                 members=msg.get("members"),
                 member_user_ids=list(msg.get("member_user_ids") or []),
                 member_group_ids=list(msg.get("member_group_ids") or []),

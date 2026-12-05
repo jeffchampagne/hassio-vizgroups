@@ -11,8 +11,11 @@ from .const import STORAGE_KEY, STORAGE_VERSION
 from .membership import (
     MEMBER_TYPE_GROUP,
     MEMBER_TYPE_USER,
+    filter_members_for_kind,
     flatten_all_groups,
+    group_id_candidates_from_sensor_ref,
     members_from_legacy,
+    normalize_kind,
     normalize_members,
     normalize_user_ids,
 )
@@ -55,12 +58,10 @@ class GroupsStore:
     def get_group(self, group_id: str) -> Group | None:
         if group_id in self.groups:
             return self.groups[group_id]
-        needle = group_id
-        for prefix in ("sensor.vizgroups_", "sensor.groups_"):
-            if needle.startswith(prefix):
-                needle = needle.removeprefix(prefix)
-                break
-        return self.groups.get(needle)
+        for candidate in group_id_candidates_from_sensor_ref(group_id):
+            if candidate in self.groups:
+                return self.groups[candidate]
+        return None
 
     def get_binding(self, binding_id: str) -> Binding | None:
         return self.bindings.get(binding_id)
@@ -85,7 +86,8 @@ class GroupsStore:
         member_group_ids: list[str] | None = None,
     ) -> None:
         """Set group.members from typed and/or legacy payload fields."""
-        # When only user ids are provided (legacy autosave), preserve nested groups.
+        # When only user ids are provided (legacy autosave), preserve nested groups
+        # unless this is a Role (roles are flat / users only).
         if members is None and member_group_ids is None and member_user_ids is not None:
             group.member_user_ids = list(member_user_ids)
             return
@@ -95,16 +97,33 @@ class GroupsStore:
             member_group_ids_list=member_group_ids,
         )
         # Reject self-membership edges up front (cycle of length 1).
-        refs = [r for r in refs if not (r["type"] == MEMBER_TYPE_GROUP and r["id"] == group.id)]
-        group.members = [MemberRef(type=r["type"], id=r["id"]) for r in normalize_members(refs)]
+        refs = [
+            r
+            for r in refs
+            if not (r["type"] == MEMBER_TYPE_GROUP and r["id"] == group.id)
+        ]
+        refs = filter_members_for_kind(refs, group.kind)
+        group.members = [
+            MemberRef(type=r["type"], id=r["id"]) for r in normalize_members(refs)
+        ]
+
+    def apply_kind(self, group: Group, kind: Any) -> None:
+        """Set group.kind (None clears to untyped) and enforce membership rules."""
+        group.kind = normalize_kind(kind)
+        refs = filter_members_for_kind(
+            [m.to_dict() for m in group.members], group.kind
+        )
+        group.members = [MemberRef(type=r["type"], id=r["id"]) for r in refs]
 
     async def upsert_group(self, group: Group) -> Group:
-        # Drop self-refs; normalize typed members.
+        # Drop self-refs; normalize typed members; enforce kind rules.
+        group.kind = normalize_kind(group.kind)
         refs = [
             m.to_dict()
             for m in group.members
             if not (m.type == MEMBER_TYPE_GROUP and m.id == group.id)
         ]
+        refs = filter_members_for_kind(refs, group.kind)
         group.members = [
             MemberRef(type=r["type"], id=r["id"]) for r in normalize_members(refs)
         ]
