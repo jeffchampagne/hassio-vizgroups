@@ -39,11 +39,14 @@ class GroupMembershipSensor(SensorEntity):
     def __init__(self, runtime: Any, group: Group) -> None:
         self._runtime = runtime
         self._group = group
+        # unique_id keeps the storage group id (hyphens ok) so reclassify /
+        # entity_id renames stay tied to the same registry entry.
         self._attr_unique_id = f"{DOMAIN}_{group.id}"
         self._attr_name = group.name
         self._attr_native_value = len(self._effective_user_ids())
         # Deterministic entity_id includes kind when classified:
         # sensor.vizgroups_role_<id> / sensor.vizgroups_access_<id>
+        # Hyphens in group.id are sanitized to underscores for HA object_ids.
         self.entity_id = sensor_entity_id(group.id, group.kind, domain=DOMAIN)
 
     def _effective_user_ids(self) -> list[str]:
@@ -78,5 +81,25 @@ class GroupMembershipSensor(SensorEntity):
         self._attr_native_value = len(self._effective_user_ids())
         self._attr_icon = group.icon or "mdi:account-group"
         # Keep entity_id aligned when kind is classified or changed.
-        self.entity_id = sensor_entity_id(group.id, group.kind, domain=DOMAIN)
+        # unique_id stays on storage group.id so the registry entry is stable.
+        new_entity_id = sensor_entity_id(group.id, group.kind, domain=DOMAIN)
+        if new_entity_id != self.entity_id:
+            self._async_set_entity_id(new_entity_id)
         self.async_write_ha_state()
+
+    def _async_set_entity_id(self, new_entity_id: str) -> None:
+        """Update entity_id, preferring entity registry when already registered."""
+        hass = getattr(self, "hass", None)
+        registry_entry = getattr(self, "registry_entry", None)
+        if hass is not None and registry_entry is not None:
+            from homeassistant.helpers import entity_registry as er
+
+            try:
+                er.async_get(hass).async_update_entity(
+                    self.entity_id, new_entity_id=new_entity_id
+                )
+                return
+            except Exception:  # noqa: BLE001
+                # Fall through if target id is taken or registry rejects.
+                pass
+        self.entity_id = new_entity_id
