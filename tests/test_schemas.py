@@ -108,3 +108,55 @@ def test_member_item_rejects_unknown_type() -> None:
         raise AssertionError("expected vol.Invalid")
     except vol.Invalid:
         pass
+
+
+def test_save_group_schema_accepts_kind_role_and_permission() -> None:
+    role = _validate_ws(
+        {
+            "id": 3,
+            "type": f"{DOMAIN}/save_group",
+            "name": "Teachers",
+            "kind": "role",
+            "members": [{"type": "user", "id": "u1"}],
+        }
+    )
+    assert role["kind"] == "role"
+
+    access = _validate_ws(
+        {
+            "id": 4,
+            "type": f"{DOMAIN}/save_group",
+            "name": "AOTW editors",
+            "kind": "access",
+            "members": [{"type": "group", "id": "teachers"}],
+        }
+    )
+    # UI synonym "access" coerces to stored permission kind.
+    assert access["kind"] == "permission"
+
+
+def test_save_group_schema_rejects_unknown_kind() -> None:
+    try:
+        _validate_ws(
+            {
+                "id": 5,
+                "type": f"{DOMAIN}/save_group",
+                "name": "X",
+                "kind": "federation",
+            }
+        )
+        raise AssertionError("expected vol.Invalid")
+    except vol.Invalid:
+        pass
+
+
+def test_save_group_schema_kind_optional_for_legacy() -> None:
+    result = _validate_ws(
+        {
+            "id": 6,
+            "type": f"{DOMAIN}/save_group",
+            "name": "Legacy",
+            "members": ["u1"],
+        }
+    )
+    assert "kind" not in result

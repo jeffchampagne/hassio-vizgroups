@@ -320,6 +320,7 @@ class GroupsRuntime:
                 group_id=data.get("group_id"),
                 description=data.get("description") or "",
                 icon=data.get("icon") or "mdi:account-group",
+                kind=data.get("kind"),
                 member_user_ids=list(data.get("member_user_ids") or []),
                 member_group_ids=list(data.get("member_group_ids") or []),
                 members=data.get("members"),
@@ -343,6 +344,8 @@ class GroupsRuntime:
                 group.description = call.data["description"]
             if "icon" in call.data:
                 group.icon = call.data["icon"]
+            if "kind" in call.data:
+                self.store.apply_kind(group, call.data.get("kind"))
             if any(
                 k in call.data for k in ("members", "member_user_ids", "member_group_ids")
             ):
@@ -497,7 +500,7 @@ class GroupsRuntime:
             }
 
         # Late-import so config-entry soft-reload picks up typed members schema.
-        from .schemas import MEMBER_ITEM_SCHEMA
+        from .schemas import KIND_SCHEMA, MEMBER_ITEM_SCHEMA
 
         schemas = {
             "create_group": vol.Schema(
@@ -506,6 +509,7 @@ class GroupsRuntime:
                     vol.Optional("group_id"): cv.string,
                     vol.Optional("description"): cv.string,
                     vol.Optional("icon"): cv.string,
+                    vol.Optional("kind"): KIND_SCHEMA,
                     vol.Optional("member_user_ids", default=[]): vol.All(
                         cv.ensure_list, [cv.string]
                     ),
@@ -523,6 +527,7 @@ class GroupsRuntime:
                     vol.Optional("name"): cv.string,
                     vol.Optional("description"): cv.string,
                     vol.Optional("icon"): cv.string,
+                    vol.Optional("kind"): KIND_SCHEMA,
                     vol.Optional("member_user_ids"): vol.All(
                         cv.ensure_list, [cv.string]
                     ),

@@ -24,6 +24,13 @@ const ICON_RESULT_LIMIT = 120;
 /** sessionStorage key prefix for table column sort prefs (asc/desc). */
 const SORT_PREF_PREFIX = "vizgroups.sort.";
 
+/** Group kinds: Role (people) vs Access/permission (dashboard visibility). */
+const GROUP_KIND_ROLE = "role";
+const GROUP_KIND_PERMISSION = "permission";
+const GROUPS_FILTER_PREF = "vizgroups.groupsFilter";
+const MIGRATION_DISMISS_PREF = "vizgroups.migrationDismissed";
+const BIND_SHOW_ROLES_PREF = "vizgroups.bindShowRoles";
+
 /**
  * Suggested icons shown when the browse filter is empty.
  * Full search uses Home Assistant's /static/mdi/iconList.json (same set as ha-icon-picker).
@@ -292,6 +299,13 @@ class VizGroupsPanel extends LitElement {
     _groupsSort: { state: true },
     _bindingsSort: { state: true },
     _auditSort: { state: true },
+    _groupsKindFilter: { state: true },
+    _migrationChoices: { state: true },
+    _migrationDismissed: { state: true },
+    _userAddPrompt: { state: true },
+    _bindShowRoles: { state: true },
+    _bindRoleAckPrompt: { state: true },
+    _changeKindPrompt: { state: true },
   };
 
   static styles = css`
@@ -433,6 +447,78 @@ class VizGroupsPanel extends LitElement {
       color: var(--accent-color, #00838f);
     }
     .pill.nested ha-icon { --mdc-icon-size: 14px; width: 14px; height: 14px; }
+    .pill.kind-role {
+      background: color-mix(in srgb, var(--hg-primary) 16%, transparent);
+      color: var(--hg-primary);
+    }
+    .pill.kind-role ha-icon { --mdc-icon-size: 14px; width: 14px; height: 14px; }
+    .pill.kind-access {
+      background: color-mix(in srgb, var(--accent-color, #00897b) 18%, transparent);
+      color: var(--accent-color, #00695c);
+    }
+    .pill.kind-access ha-icon { --mdc-icon-size: 14px; width: 14px; height: 14px; }
+    .pill.kind-untyped {
+      background: color-mix(in srgb, var(--hg-warning) 16%, transparent);
+      color: var(--hg-warning);
+    }
+    .pill.kind-untyped ha-icon { --mdc-icon-size: 14px; width: 14px; height: 14px; }
+    .pill.user-exception {
+      background: color-mix(in srgb, var(--hg-warning) 14%, transparent);
+      color: var(--hg-warning);
+    }
+    .filter-tabs {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 14px;
+    }
+    .filter-tabs button {
+      font: inherit; cursor: pointer; border-radius: 999px; padding: 7px 14px;
+      border: 1px solid var(--hg-divider); background: var(--hg-card); color: var(--hg-text-secondary);
+    }
+    .filter-tabs button.active {
+      border-color: var(--hg-primary); background: var(--hg-hover); color: var(--hg-text); font-weight: 600;
+    }
+    .kind-chooser {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px;
+    }
+    @media (max-width: 720px) {
+      .kind-chooser { grid-template-columns: 1fr; }
+    }
+    .kind-choice {
+      text-align: left; font: inherit; cursor: pointer; padding: 18px; border-radius: var(--hg-radius);
+      border: 1px solid var(--hg-divider); background: var(--hg-card); color: var(--hg-text);
+      display: flex; flex-direction: column; gap: 8px; min-height: 140px;
+    }
+    .kind-choice:hover { border-color: var(--hg-primary); background: var(--hg-hover); }
+    .kind-choice .kind-choice-icon {
+      width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center;
+    }
+    .kind-choice.role .kind-choice-icon {
+      background: color-mix(in srgb, var(--hg-primary) 16%, transparent); color: var(--hg-primary);
+    }
+    .kind-choice.access .kind-choice-icon {
+      background: color-mix(in srgb, var(--accent-color, #00897b) 18%, transparent);
+      color: var(--accent-color, #00695c);
+    }
+    .kind-choice ha-icon { --mdc-icon-size: 22px; width: 22px; height: 22px; }
+    .kind-choice strong { font-size: 1.1rem; }
+    .kind-choice span { color: var(--hg-text-secondary); font-size: 0.9rem; line-height: 1.4; }
+    .migration-banner {
+      margin: 0 0 16px; padding: 16px 18px; border-radius: var(--hg-radius);
+      border: 1px solid color-mix(in srgb, var(--hg-warning) 35%, var(--hg-divider));
+      background: color-mix(in srgb, var(--hg-warning) 8%, var(--hg-card));
+    }
+    .migration-banner h2 {
+      font-family: var(--hg-font-display); font-size: 1.15rem; margin: 0 0 6px; font-weight: 500;
+    }
+    .migration-banner p { margin: 0 0 12px; color: var(--hg-text-secondary); font-size: 0.9rem; }
+    .migration-row {
+      display: grid; grid-template-columns: minmax(0, 1.4fr) auto; gap: 12px;
+      align-items: center; padding: 10px 0; border-top: 1px solid var(--hg-divider);
+    }
+    .migration-row:first-of-type { border-top: 0; }
+    .migration-radios { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .migration-radios label {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; cursor: pointer;
+    }
     .has-tip {
       position: relative;
     }
@@ -1024,6 +1110,13 @@ class VizGroupsPanel extends LitElement {
     this._groupsSort = this._readSortPref("groups", "name");
     this._bindingsSort = this._readSortPref("bindings", "element");
     this._auditSort = this._readSortPref("audit", "element");
+    this._groupsKindFilter = this._readGroupsKindFilter();
+    this._migrationChoices = {};
+    this._migrationDismissed = this._readMigrationDismissed();
+    this._userAddPrompt = null;
+    this._bindShowRoles = this._readBindShowRoles();
+    this._bindRoleAckPrompt = null;
+    this._changeKindPrompt = null;
   }
 
   connectedCallback() {
@@ -1189,15 +1282,169 @@ class VizGroupsPanel extends LitElement {
     return String(a).localeCompare(String(b), undefined, { sensitivity: "base" }) * mul;
   }
 
+  _readGroupsKindFilter() {
+    try {
+      const raw = sessionStorage.getItem(GROUPS_FILTER_PREF);
+      if (raw === "permission" || raw === "all" || raw === "role") return raw;
+    } catch {
+      /* ignore */
+    }
+    return GROUP_KIND_ROLE;
+  }
+
+  _setGroupsKindFilter(filter) {
+    const next =
+      filter === "permission" || filter === "all" || filter === "role"
+        ? filter
+        : GROUP_KIND_ROLE;
+    this._groupsKindFilter = next;
+    try {
+      sessionStorage.setItem(GROUPS_FILTER_PREF, next);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  _readMigrationDismissed() {
+    try {
+      return sessionStorage.getItem(MIGRATION_DISMISS_PREF) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  _setMigrationDismissed(value) {
+    this._migrationDismissed = !!value;
+    try {
+      sessionStorage.setItem(MIGRATION_DISMISS_PREF, value ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  _readBindShowRoles() {
+    try {
+      return sessionStorage.getItem(BIND_SHOW_ROLES_PREF) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  _setBindShowRoles(value) {
+    this._bindShowRoles = !!value;
+    try {
+      sessionStorage.setItem(BIND_SHOW_ROLES_PREF, value ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  _normalizeKind(kind) {
+    if (kind === GROUP_KIND_ROLE || kind === GROUP_KIND_PERMISSION) return kind;
+    if (kind === "access" || kind === "access_group") return GROUP_KIND_PERMISSION;
+    return null;
+  }
+
+  _kindLabel(kind, { shortLabel = false } = {}) {
+    const k = this._normalizeKind(kind);
+    if (k === GROUP_KIND_ROLE) return "Role";
+    if (k === GROUP_KIND_PERMISSION) return shortLabel ? "Access" : "Access group";
+    return "Needs type";
+  }
+
+  _kindIcon(kind) {
+    const k = this._normalizeKind(kind);
+    if (k === GROUP_KIND_ROLE) return "mdi:badge-account";
+    if (k === GROUP_KIND_PERMISSION) return "mdi:shield-key";
+    return "mdi:help-circle-outline";
+  }
+
+  _defaultIconForKind(kind) {
+    const k = this._normalizeKind(kind);
+    if (k === GROUP_KIND_ROLE) return "mdi:badge-account";
+    if (k === GROUP_KIND_PERMISSION) return "mdi:shield-key";
+    return "mdi:account-group";
+  }
+
+  _sensorEntityId(group) {
+    if (!group) return "";
+    if (group.sensor_entity_id) return group.sensor_entity_id;
+    const kind = this._normalizeKind(group.kind);
+    const infix =
+      kind === GROUP_KIND_ROLE
+        ? "role_"
+        : kind === GROUP_KIND_PERMISSION
+          ? "access_"
+          : "";
+    return `sensor.vizgroups_${infix}${group.id}`;
+  }
+
+  _renderKindChip(kind, { setType = false } = {}) {
+    const k = this._normalizeKind(kind);
+    const cls =
+      k === GROUP_KIND_ROLE
+        ? "kind-role"
+        : k === GROUP_KIND_PERMISSION
+          ? "kind-access"
+          : "kind-untyped";
+    const label = setType && !k ? "Set type" : this._kindLabel(k, { shortLabel: true });
+    return html`
+      <span class="pill ${cls}">
+        ${this._renderHaIcon(this._kindIcon(k))}
+        ${label}
+      </span>
+    `;
+  }
+
+  _groupMatchesKindFilter(group, filter = this._groupsKindFilter) {
+    const kind = this._normalizeKind(group?.kind);
+    if (filter === "all") return true;
+    if (filter === GROUP_KIND_PERMISSION) {
+      return kind === GROUP_KIND_PERMISSION || kind == null;
+    }
+    // Default / Roles: roles + untyped (so migration items stay visible).
+    return kind === GROUP_KIND_ROLE || kind == null;
+  }
+
   _sortedGroups() {
     const { dir } = this._groupsSort || { col: "name", dir: "asc" };
-    const rows = [...this._groups];
+    const rows = this._groups.filter((g) => this._groupMatchesKindFilter(g));
     rows.sort((a, b) => {
       const av = String(a?.name || a?.id || "").toLowerCase();
       const bv = String(b?.name || b?.id || "").toLowerCase();
       return this._compareSortValues(av, bv, dir);
     });
     return rows;
+  }
+
+  _untypedGroups() {
+    return this._groups.filter((g) => this._normalizeKind(g.kind) == null);
+  }
+
+  _suggestKind(group) {
+    const bound = this._bindings.some((b) => {
+      const include = b.expression?.include || [];
+      const exclude = b.expression?.exclude || [];
+      return include.includes(group.id) || exclude.includes(group.id);
+    });
+    if (bound) return GROUP_KIND_PERMISSION;
+    const members = this._membersFromGroup(group);
+    const hasNested = members.some((m) => m.type === "group");
+    const hasUsers = members.some((m) => m.type === "user");
+    if (hasUsers && !hasNested && !bound) return GROUP_KIND_ROLE;
+    if (hasNested) return GROUP_KIND_PERMISSION;
+    return null;
+  }
+
+  _bindingPickerGroups() {
+    const showRoles = !!this._bindShowRoles;
+    return this._groups.filter((g) => {
+      const kind = this._normalizeKind(g.kind);
+      if (kind === GROUP_KIND_PERMISSION) return true;
+      if (kind == null) return true; // untyped during migration
+      if (kind === GROUP_KIND_ROLE) return showRoles;
+      return false;
+    });
   }
 
   _bindingSortValue(b, col) {
@@ -1605,16 +1852,34 @@ class VizGroupsPanel extends LitElement {
     this._pasteDraft = "";
     this._expandedNested = {};
     if (this._overlapPrompt) this._resolveNestOverlapChoice("cancel");
+    if (this._userAddPrompt) this._resolveUserAddPrompt("cancel");
+    // Create must choose Role vs Access before naming.
     this._draft = {
       name: "",
       group_id: "",
       description: "",
       icon: "mdi:account-group",
+      kind: null,
       members: [],
+      _creating: true,
     };
     this._userSearch = "";
-    this._addMemberFilter = { users: true, groups: true };
+    this._addMemberFilter = { users: true, groups: false };
     this._view = "editor";
+  }
+
+  _chooseCreateKind(kind) {
+    const k = this._normalizeKind(kind);
+    if (!k || !this._draft) return;
+    this._draft = {
+      ...this._draft,
+      kind: k,
+      icon: this._defaultIconForKind(k),
+    };
+    this._addMemberFilter =
+      k === GROUP_KIND_ROLE
+        ? { users: true, groups: false }
+        : { users: false, groups: true };
     this._ensureIconCatalog();
   }
 
@@ -1627,15 +1892,22 @@ class VizGroupsPanel extends LitElement {
     this._pasteDraft = "";
     this._expandedNested = {};
     if (this._overlapPrompt) this._resolveNestOverlapChoice("cancel");
+    if (this._userAddPrompt) this._resolveUserAddPrompt("cancel");
+    const kind = this._normalizeKind(group.kind);
     this._draft = {
       name: group.name,
       group_id: group.id,
       description: group.description || "",
-      icon: group.icon || "mdi:account-group",
+      icon: group.icon || this._defaultIconForKind(kind) || "mdi:account-group",
+      kind,
       members: this._membersFromGroup(group),
+      _creating: false,
     };
     this._userSearch = "";
-    this._addMemberFilter = { users: true, groups: true };
+    this._addMemberFilter =
+      kind === GROUP_KIND_PERMISSION
+        ? { users: false, groups: true }
+        : { users: true, groups: kind !== GROUP_KIND_ROLE };
     this._view = "editor";
     this._ensureIconCatalog();
   }
@@ -1659,15 +1931,69 @@ class VizGroupsPanel extends LitElement {
     };
   }
 
-  _addMember(userId) {
+  async _addMember(userId) {
     if (!this._draft || !userId) return;
     const members = this._normalizeDraftMembers(this._draft.members || []);
     if (members.some((m) => m.type === "user" && m.id === userId)) return;
+    const kind = this._normalizeKind(this._draft.kind);
+    // Access groups: soft-warn before adding a direct user.
+    if (kind === GROUP_KIND_PERMISSION) {
+      if (this._userAddPrompt) return;
+      const choice = await this._askUserAddPrompt(userId);
+      if (choice !== "anyway") return;
+    }
     this._draft = {
       ...this._draft,
       members: [...members, { type: "user", id: userId }],
     };
     void this._persistMembers({ successMsg: "Member added" });
+  }
+
+  _askUserAddPrompt(userId) {
+    const u = (this._users || []).find((x) => x.id === userId);
+    return new Promise((resolve) => {
+      this._userAddPrompt = {
+        userId,
+        userName: u?.name || userId,
+        resolve,
+      };
+    });
+  }
+
+  _resolveUserAddPrompt(choice) {
+    const prompt = this._userAddPrompt;
+    this._userAddPrompt = null;
+    if (prompt && typeof prompt.resolve === "function") {
+      prompt.resolve(choice);
+    }
+  }
+
+  _renderUserAddPrompt() {
+    const prompt = this._userAddPrompt;
+    if (!prompt) return nothing;
+    return html`
+      <div class="overlap-modal-backdrop" role="presentation"
+        @click=${(e) => {
+          if (e.target === e.currentTarget) this._resolveUserAddPrompt("cancel");
+        }}>
+        <div class="overlap-modal" role="dialog" aria-modal="true"
+          aria-labelledby="hg-user-add-title">
+          <h3 id="hg-user-add-title">Prefer a Role</h3>
+          <p>
+            Access groups usually contain Roles (for example Teachers), not
+            individual people. Adding ${prompt.userName} works, but the next
+            person in the same job won’t get this visibility unless you add
+            them again.
+          </p>
+          <div class="toolbar">
+            <button type="button" class="btn btn-ghost"
+              @click=${() => this._resolveUserAddPrompt("cancel")}>Cancel</button>
+            <button type="button" class="btn btn-primary"
+              @click=${() => this._resolveUserAddPrompt("anyway")}>Add anyway</button>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   /**
@@ -1776,6 +2102,12 @@ class VizGroupsPanel extends LitElement {
 
   async _addGroupMember(groupId) {
     if (!this._draft || !groupId) return;
+    const draftKind = this._normalizeKind(this._draft.kind);
+    // Roles are flat — users only.
+    if (draftKind === GROUP_KIND_ROLE) {
+      this._error = "Roles only include people. Nest Roles under an Access group instead.";
+      return;
+    }
     // Never nest a group inside itself.
     const selfId = this._selectedGroupId || this._draft.group_id;
     if (this._normId(groupId) === this._normId(selfId)) return;
@@ -1789,6 +2121,14 @@ class VizGroupsPanel extends LitElement {
     const nested = (this._groups || []).find(
       (g) => this._normId(g.id) === this._normId(groupId)
     );
+    const nestedKind = this._normalizeKind(nested?.kind);
+    // Access groups prefer nesting Roles; nesting Access is allowed but secondary.
+    if (
+      draftKind === GROUP_KIND_PERMISSION
+      && nestedKind === GROUP_KIND_PERMISSION
+    ) {
+      // Soft allow — no block.
+    }
     const overlap = this._directUserOverlapWithNested(members, groupId);
 
     let next = [...members, { type: "group", id: this._normId(groupId) }];
@@ -1847,10 +2187,14 @@ class VizGroupsPanel extends LitElement {
     if (!existing) return false;
 
     const seq = ++this._memberSaveSeq;
-    const members = this._normalizeDraftMembers(this._draft.members || []);
+    let members = this._normalizeDraftMembers(this._draft.members || []);
+    const draftKind = this._normalizeKind(this._draft.kind) || this._normalizeKind(existing.kind);
+    if (draftKind === GROUP_KIND_ROLE) {
+      members = members.filter((m) => m.type === "user");
+    }
     const run = (async () => {
       try {
-        const result = await this.hass.connection.sendMessagePromise({
+        const payload = {
           type: `${DOMAIN}/save_group`,
           name: existing.name,
           group_id: groupId,
@@ -1858,7 +2202,9 @@ class VizGroupsPanel extends LitElement {
           description: existing.description || "",
           icon: existing.icon || "mdi:account-group",
           members,
-        });
+        };
+        if (draftKind) payload.kind = draftKind;
+        const result = await this.hass.connection.sendMessagePromise(payload);
         if (seq !== this._memberSaveSeq) return false;
         if (result && (result.groups || result.users)) this._data = result;
         this._error = "";
@@ -2100,6 +2446,11 @@ class VizGroupsPanel extends LitElement {
   }
 
   async _saveGroup() {
+    const kind = this._normalizeKind(this._draft?.kind);
+    if (!kind) {
+      this._error = "Choose Role or Access before saving";
+      return;
+    }
     if (!this._draft?.name?.trim()) {
       this._error = "Group name is required";
       return;
@@ -2121,18 +2472,113 @@ class VizGroupsPanel extends LitElement {
         /* membership error already surfaced; full save continues */
       }
     }
+    let members = this._normalizeDraftMembers(this._draft.members || []);
+    if (kind === GROUP_KIND_ROLE) {
+      members = members.filter((m) => m.type === "user");
+    }
     await this._call("save_group", {
       name: this._draft.name.trim(),
       group_id: groupId,
       previous_group_id: this._selectedGroupId || undefined,
       description: this._draft.description || "",
       icon: this._normalizeIcon(this._draft.icon),
-      members: this._normalizeDraftMembers(this._draft.members || []),
+      kind,
+      members,
     });
     this._view = "groups";
     this._draft = null;
     this._selectedGroupId = null;
     this._iconPickerOpen = false;
+  }
+
+  async _classifyGroup(groupId, kind) {
+    const group = this._groups.find((g) => g.id === groupId);
+    if (!group) return;
+    const resolved = this._normalizeKind(kind);
+    if (!resolved) return;
+    let members = this._membersFromGroup(group);
+    if (resolved === GROUP_KIND_ROLE) {
+      members = members.filter((m) => m.type === "user");
+    }
+    await this._call("save_group", {
+      name: group.name,
+      group_id: group.id,
+      previous_group_id: group.id,
+      description: group.description || "",
+      icon: group.icon || this._defaultIconForKind(resolved),
+      kind: resolved,
+      members,
+    });
+  }
+
+  async _applyMigrationChoices() {
+    const choices = this._migrationChoices || {};
+    const pending = Object.entries(choices).filter(
+      ([, kind]) => kind === GROUP_KIND_ROLE || kind === GROUP_KIND_PERMISSION
+    );
+    for (const [groupId, kind] of pending) {
+      await this._classifyGroup(groupId, kind);
+    }
+    this._migrationChoices = {};
+  }
+
+  _setMigrationChoice(groupId, kind) {
+    this._migrationChoices = {
+      ...(this._migrationChoices || {}),
+      [groupId]: kind,
+    };
+  }
+
+  async _changeDraftKind(nextKind) {
+    if (!this._draft) return;
+    const next = this._normalizeKind(nextKind);
+    const current = this._normalizeKind(this._draft.kind);
+    if (!next || next === current) return;
+
+    if (next === GROUP_KIND_ROLE) {
+      const nested = (this._draft.members || []).filter((m) => m.type === "group");
+      const usedInBinding =
+        !!this._selectedGroupId
+        && this._bindings.some((b) => {
+          const include = b.expression?.include || [];
+          const exclude = b.expression?.exclude || [];
+          return (
+            include.includes(this._selectedGroupId)
+            || exclude.includes(this._selectedGroupId)
+          );
+        });
+      let message =
+        "Changing to a Role removes nested groups. Roles only include people.";
+      if (usedInBinding) {
+        message +=
+          " This group is used in Manage visibility — prefer an Access group for that.";
+      }
+      if (nested.length || usedInBinding) {
+        const ok = confirm(message + " Continue?");
+        if (!ok) return;
+      }
+      this._draft = {
+        ...this._draft,
+        kind: next,
+        members: (this._draft.members || []).filter((m) => m.type === "user"),
+        icon:
+          this._draft.icon === this._defaultIconForKind(current)
+            ? this._defaultIconForKind(next)
+            : this._draft.icon,
+      };
+      this._addMemberFilter = { users: true, groups: false };
+      return;
+    }
+
+    this._draft = {
+      ...this._draft,
+      kind: next,
+      icon:
+        this._draft.icon === this._defaultIconForKind(current)
+          ? this._defaultIconForKind(next)
+          : this._draft.icon,
+    };
+    this._addMemberFilter = { users: false, groups: true };
   }
 
   async _deleteGroup() {
@@ -2353,15 +2799,6 @@ class VizGroupsPanel extends LitElement {
     this._pickerStep = "groups"; // next step: choose include groups
   }
 
-  _toggleDraftGroup(field, groupId) {
-    const d = this._bindingDraft;
-    if (!d) return;
-    const cur = new Set(d[field] || []);
-    if (cur.has(groupId)) cur.delete(groupId);
-    else cur.add(groupId);
-    this._bindingDraft = { ...d, [field]: [...cur] };
-  }
-
   _onDashboardPathChange(e) {
     const path = e.target.value;
     this._bindingDraft = { ...this._bindingDraft, dashboard_url_path: path };
@@ -2569,7 +3006,7 @@ class VizGroupsPanel extends LitElement {
   }
 
   _automationYaml(group) {
-    const entity = `sensor.vizgroups_${group.id}`;
+    const entity = this._sensorEntityId(group);
     return `conditions:
   - condition: template
     value_template: >-
@@ -2585,6 +3022,7 @@ class VizGroupsPanel extends LitElement {
           <button class="nav-btn ${this._view === "groups" || this._view === "editor" ? "active" : ""}"
             @click=${() => {
               if (this._overlapPrompt) this._resolveNestOverlapChoice("cancel");
+              if (this._userAddPrompt) this._resolveUserAddPrompt("cancel");
               this._view = "groups"; this._draft = null; this._iconPickerOpen = false;
             }}>Groups</button>
           <button class="nav-btn ${this._view === "bindings" ? "active" : ""}"
@@ -2601,49 +3039,141 @@ class VizGroupsPanel extends LitElement {
         </main>
       </div>
       ${this._renderOverlapPrompt()}
+      ${this._renderUserAddPrompt()}
+      ${this._renderBindRoleAckPrompt()}
+    `;
+  }
+
+  _renderMigrationBanner() {
+    const untyped = this._untypedGroups();
+    if (!untyped.length || this._migrationDismissed) return nothing;
+    const choices = this._migrationChoices || {};
+    const ready = untyped.some((g) => {
+      const c = choices[g.id];
+      return c === GROUP_KIND_ROLE || c === GROUP_KIND_PERMISSION;
+    });
+    return html`
+      <div class="migration-banner">
+        <h2>Organize your groups</h2>
+        <p>
+          Mark each group as a Role (people) or Access group (what they can see).
+          Nothing is assumed until you choose.
+        </p>
+        ${untyped.map((g) => {
+          const suggested = this._suggestKind(g);
+          const choice = choices[g.id] || "";
+          return html`
+            <div class="migration-row">
+              <div>
+                <strong>${g.name}</strong>
+                ${suggested
+                  ? html`<div class="hint" style="margin-top:4px">
+                      Suggested: ${this._kindLabel(suggested, { shortLabel: true })}
+                    </div>`
+                  : nothing}
+              </div>
+              <div class="migration-radios" role="radiogroup" aria-label=${`Type for ${g.name}`}>
+                <label>
+                  <input type="radio" name=${`mig-${g.id}`}
+                    .checked=${choice === GROUP_KIND_ROLE}
+                    @change=${() => this._setMigrationChoice(g.id, GROUP_KIND_ROLE)} />
+                  Role
+                </label>
+                <label>
+                  <input type="radio" name=${`mig-${g.id}`}
+                    .checked=${choice === GROUP_KIND_PERMISSION}
+                    @change=${() => this._setMigrationChoice(g.id, GROUP_KIND_PERMISSION)} />
+                  Access
+                </label>
+                <label>
+                  <input type="radio" name=${`mig-${g.id}`}
+                    .checked=${choice === "skip"}
+                    @change=${() => this._setMigrationChoice(g.id, "skip")} />
+                  Skip
+                </label>
+              </div>
+            </div>
+          `;
+        })}
+        <div class="toolbar" style="margin-top:12px">
+          <button class="btn btn-primary" ?disabled=${this._busy || !ready}
+            @click=${() => this._applyMigrationChoices()}>Apply</button>
+          <button class="btn btn-ghost" @click=${() => this._setMigrationDismissed(true)}>
+            Dismiss for now
+          </button>
+        </div>
+      </div>
     `;
   }
 
   _renderGroups() {
     const allGroups = this._groups;
     const groups = this._sortedGroups();
+    const filter = this._groupsKindFilter || GROUP_KIND_ROLE;
+    const roleCount = allGroups.filter((g) => this._groupMatchesKindFilter(g, GROUP_KIND_ROLE)).length;
+    const accessCount = allGroups.filter((g) => this._groupMatchesKindFilter(g, GROUP_KIND_PERMISSION)).length;
     return html`
       <div class="hero">
         <h1>Groups</h1>
-        <p>Create user groups, then manage visibility on any dashboard element.</p>
+        <p>Roles hold people. Access groups control what those roles can see.</p>
       </div>
       <div class="stat-row">
         <div class="stat"><div class="n">${this._users.length}</div><div class="l">Users</div></div>
         <div class="stat"><div class="n">${allGroups.length}</div><div class="l">Groups</div></div>
         <div class="stat"><div class="n">${this._bindings.length}</div><div class="l">${this._bindings.length === 1 ? "Dashboard Element Managed" : "Dashboard Elements Managed"}</div></div>
       </div>
+      ${this._renderMigrationBanner()}
       <div class="toolbar">
         <button class="btn btn-primary" ?disabled=${this._busy} @click=${this._openCreateGroup}>New group</button>
+        ${this._migrationDismissed && this._untypedGroups().length
+          ? html`<button class="btn btn-ghost" @click=${() => this._setMigrationDismissed(false)}>
+              Organize groups
+            </button>`
+          : nothing}
+      </div>
+      <div class="filter-tabs" role="tablist" aria-label="Group type filter">
+        <button type="button" class="${filter === GROUP_KIND_ROLE ? "active" : ""}"
+          @click=${() => this._setGroupsKindFilter(GROUP_KIND_ROLE)}>
+          Roles (${roleCount})
+        </button>
+        <button type="button" class="${filter === GROUP_KIND_PERMISSION ? "active" : ""}"
+          @click=${() => this._setGroupsKindFilter(GROUP_KIND_PERMISSION)}>
+          Access (${accessCount})
+        </button>
+        <button type="button" class="${filter === "all" ? "active" : ""}"
+          @click=${() => this._setGroupsKindFilter("all")}>
+          All (${allGroups.length})
+        </button>
       </div>
       <div class="panel">
         <table>
           <thead><tr>
             ${this._renderSortTh("groups", "name", "Name")}
+            <th>Type</th>
             <th>Members</th>
           </tr></thead>
           <tbody>
             ${groups.length === 0
-              ? html`<tr><td colspan="2">No groups yet. Create one to get started.</td></tr>`
+              ? html`<tr><td colspan="3">${allGroups.length
+                  ? "No groups in this view. Try Access or All."
+                  : "No groups yet. Create one to get started."}</td></tr>`
               : groups.map(
                   (g) => {
                     const { userCount, nestedGroupCount, nestedRows } =
                       this._groupListMemberSummary(g);
+                    const kind = this._normalizeKind(g.kind);
                     return html`
                     <tr class="row-click" @click=${() => this._openEditGroup(g)}>
                       <td>
                         <div style="display:flex;align-items:center;gap:10px">
-                          <span class="icon-preview" style="width:34px;height:34px">${this._renderHaIcon(g.icon || "mdi:account-group")}</span>
+                          <span class="icon-preview" style="width:34px;height:34px">${this._renderHaIcon(g.icon || this._defaultIconForKind(kind))}</span>
                           <div>
                             <strong>${g.name}</strong>
                             ${g.description ? html`<div style="color:var(--muted);font-size:0.85rem">${g.description}</div>` : nothing}
                           </div>
                         </div>
                       </td>
+                      <td>${this._renderKindChip(kind, { setType: !kind })}</td>
                       <td>
                         <div class="chip-row">
                           <span class="pill">${userCount} user${userCount === 1 ? "" : "s"}</span>
@@ -2771,10 +3301,12 @@ class VizGroupsPanel extends LitElement {
   }
 
   _renderMemberRow(member) {
+    const draftKind = this._normalizeKind(this._draft?.kind);
     if (member.type === "group") {
       const g = this._groups.find((x) => x.id === member.id);
       const name = g?.name || member.id;
       const icon = g?.icon || "mdi:account-group";
+      const nestedKind = this._normalizeKind(g?.kind);
       const expanded = !!this._expandedNested[member.id];
       const children = expanded ? this._nestedChildRows(member.id) : [];
       return html`<li class="member-group">
@@ -2787,7 +3319,7 @@ class VizGroupsPanel extends LitElement {
           <div class="avatar group">${this._renderHaIcon(icon)}</div>
           <div class="member-meta">
             <strong>${name}</strong>
-            <span>Group · ${member.id}</span>
+            <span>${this._kindLabel(nestedKind, { shortLabel: true })} · ${member.id}</span>
           </div>
           <div class="row-actions">
             <button type="button" class="btn btn-danger btn-x has-tip"
@@ -2806,7 +3338,7 @@ class VizGroupsPanel extends LitElement {
                         <div class="avatar group">${this._renderHaIcon(child.icon || "mdi:account-group")}</div>
                         <div class="member-meta">
                           <strong>${child.name || child.id}</strong>
-                          <span>Group · ${child.id}</span>
+                          <span>${this._kindLabel(child.kind, { shortLabel: true })} · ${child.id}</span>
                         </div>
                       </li>`;
                     }
@@ -2823,11 +3355,15 @@ class VizGroupsPanel extends LitElement {
       </li>`;
     }
     const u = this._users.find((x) => x.id === member.id);
+    const exception = draftKind === GROUP_KIND_PERMISSION;
     return html`<li>
       <div class="avatar">${this._initials(u?.name || member.id)}</div>
       <div class="member-meta">
         <strong>${u?.name || member.id}</strong>
         <span>${member.id}</span>
+        ${exception
+          ? html`<span class="pill user-exception" style="margin-top:4px">Individual user</span>`
+          : nothing}
       </div>
       <div class="row-actions">
         <button type="button" class="btn btn-danger btn-x has-tip"
@@ -2838,9 +3374,41 @@ class VizGroupsPanel extends LitElement {
     </li>`;
   }
 
+  _renderKindChooser() {
+    return html`
+      <div class="hero">
+        <h1>New group</h1>
+        <p>Choose a type first. Roles hold people; Access groups control visibility.</p>
+      </div>
+      <div class="kind-chooser">
+        <button type="button" class="kind-choice role"
+          @click=${() => this._chooseCreateKind(GROUP_KIND_ROLE)}>
+          <span class="kind-choice-icon">${this._renderHaIcon("mdi:badge-account")}</span>
+          <strong>Role</strong>
+          <span>People who share a job or status. Example: Teachers. Add users here.</span>
+        </button>
+        <button type="button" class="kind-choice access"
+          @click=${() => this._chooseCreateKind(GROUP_KIND_PERMISSION)}>
+          <span class="kind-choice-icon">${this._renderHaIcon("mdi:shield-key")}</span>
+          <strong>Access group</strong>
+          <span>Controls what roles can see on dashboards. Example: AOTW editors. Prefer nesting Roles.</span>
+        </button>
+      </div>
+      <div class="toolbar" style="margin-top:16px">
+        <button class="btn btn-ghost" @click=${() => {
+          this._view = "groups";
+          this._draft = null;
+        }}>Cancel</button>
+      </div>
+    `;
+  }
+
   _renderEditor() {
     const d = this._draft;
     if (!d) return nothing;
+    const kind = this._normalizeKind(d.kind);
+    if (!kind) return this._renderKindChooser();
+
     const members = this._normalizeDraftMembers(d.members || []);
     const selectedUsers = new Set(members.filter((m) => m.type === "user").map((m) => m.id));
     const selectedGroups = new Set(members.filter((m) => m.type === "group").map((m) => m.id));
@@ -2848,9 +3416,13 @@ class VizGroupsPanel extends LitElement {
     const editing = !!this._selectedGroupId;
     const suggested = this._slugify(d.name);
     const q = (this._userSearch || "").trim().toLowerCase();
-    const kindFilter = this._addMemberFilter || { users: true, groups: true };
-    const showUsers = !!kindFilter.users;
-    const showGroups = !!kindFilter.groups;
+    const isRole = kind === GROUP_KIND_ROLE;
+    const isAccess = kind === GROUP_KIND_PERMISSION;
+    const kindFilter = this._addMemberFilter
+      || (isRole ? { users: true, groups: false } : { users: false, groups: true });
+    const showUsers = isRole ? true : !!kindFilter.users;
+    const showGroups = isRole ? false : !!kindFilter.groups;
+    const directUserCount = members.filter((m) => m.type === "user").length;
     const availableUsers = this._users
       .filter((u) => !selectedUsers.has(u.id))
       .filter((u) => {
@@ -2860,16 +3432,34 @@ class VizGroupsPanel extends LitElement {
     const availableGroups = this._groups
       .filter((g) => g.id !== selfId && !selectedGroups.has(g.id))
       .filter((g) => {
+        // Access editor: Roles primary; Access groups secondary; hide nothing untyped.
+        if (isAccess) {
+          const gk = this._normalizeKind(g.kind);
+          if (gk === GROUP_KIND_ROLE) return true;
+          if (gk === GROUP_KIND_PERMISSION || gk == null) return true;
+          return false;
+        }
+        return false;
+      })
+      .filter((g) => {
         if (!q) return true;
         return (g.name || "").toLowerCase().includes(q) || (g.id || "").toLowerCase().includes(q);
       });
+    const roleNestOptions = availableGroups.filter(
+      (g) => this._normalizeKind(g.kind) === GROUP_KIND_ROLE || this._normalizeKind(g.kind) == null
+    );
+    const accessNestOptions = availableGroups.filter(
+      (g) => this._normalizeKind(g.kind) === GROUP_KIND_PERMISSION
+    );
     return html`
       <div class="hero">
         <h1>${editing ? "Edit group" : "New group"}</h1>
+        <p>${this._kindLabel(kind)}${d.name ? ` · ${d.name}` : ""}</p>
       </div>
       <div class="layout-3">
         <div class="panel" style="padding:18px">
           <h2 class="section-title">Details</h2>
+          <div style="margin-bottom:12px">${this._renderKindChip(kind)}</div>
           <div class="field"><label>Name</label>
             <input .value=${d.name} @input=${this._onNameInput} />
           </div>
@@ -2887,6 +3477,14 @@ class VizGroupsPanel extends LitElement {
                 readonly
               />
             </div>
+            <div class="field"><label>Change type</label>
+              <select .value=${kind}
+                @change=${(e) => this._changeDraftKind(e.target.value)}>
+                <option value=${GROUP_KIND_ROLE}>Role</option>
+                <option value=${GROUP_KIND_PERMISSION}>Access group</option>
+              </select>
+              <span class="hint">Changing type can remove nested members or affect visibility.</span>
+            </div>
           </details>
           <div class="toolbar">
             <button class="btn btn-primary" ?disabled=${this._busy} @click=${this._saveGroup}>Save</button>
@@ -2900,10 +3498,18 @@ class VizGroupsPanel extends LitElement {
 
         <div class="panel panel-flush">
           <div class="members-col-head"><h2 class="section-title">Group Members</h2></div>
+          ${isAccess && directUserCount
+            ? html`<div class="callout warn" style="margin:0 12px 8px">
+                This access group has ${directUserCount} individual user${directUserCount === 1 ? "" : "s"} —
+                consider moving them into a Role.
+              </div>`
+            : nothing}
           <div class="panel-col-body members-body" style="padding:0 8px 12px">
             <ul class="member-list">
               ${members.length === 0
-                ? html`<li style="color:var(--hg-text-secondary)">No members yet — add a user or nested group on the right.</li>`
+                ? html`<li style="color:var(--hg-text-secondary)">${isRole
+                    ? "No people yet — add users on the right."
+                    : "No members yet — nest Roles on the right."}</li>`
                 : members.map((m) => this._renderMemberRow(m))}
             </ul>
           </div>
@@ -2911,10 +3517,12 @@ class VizGroupsPanel extends LitElement {
 
         <div class="panel panel-flush">
           <div class="editor-col-head">
-            <h2 class="section-title">Add members</h2>
-            <button type="button" class="btn btn-ghost btn-sm has-tip tip-below"
-              data-tip="Paste user IDs (clipboard, prompt, or paste box)"
-              @click=${this._pasteGroupMembers}>Paste</button>
+            <h2 class="section-title">${isRole ? "Add people" : "Add members"}</h2>
+            ${isRole || showUsers
+              ? html`<button type="button" class="btn btn-ghost btn-sm has-tip tip-below"
+                  data-tip="Paste user IDs (clipboard, prompt, or paste box)"
+                  @click=${this._pasteGroupMembers}>Paste</button>`
+              : nothing}
             ${this._clipStatus && this._view === "editor"
               ? html`<span class="clip-status">${this._clipStatus}</span>`
               : nothing}
@@ -2936,32 +3544,70 @@ class VizGroupsPanel extends LitElement {
           <div class="user-search">
             <input
               type="search"
-              placeholder="Filter users or groups…"
+              placeholder=${isRole ? "Filter users…" : "Filter roles or groups…"}
               .value=${this._userSearch}
               @input=${(e) => (this._userSearch = e.target.value)}
             />
-            <div class="add-member-filters" role="group" aria-label="Show member kinds">
-              <button type="button"
-                class="group-chip ${showUsers ? "on" : ""}"
-                aria-pressed=${showUsers ? "true" : "false"}
-                @click=${() => this._toggleAddMemberFilter("users")}>
-                <span class="dot"></span>Users
-              </button>
-              <button type="button"
-                class="group-chip ${showGroups ? "on" : ""}"
-                aria-pressed=${showGroups ? "true" : "false"}
-                @click=${() => this._toggleAddMemberFilter("groups")}>
-                <span class="dot"></span>Groups
-              </button>
-            </div>
-            <span class="hint" style="display:block;margin-top:8px">${editing
-              ? "Click to add — membership saves immediately."
-              : "Click to add a user or nested group. Paste selects user IDs from Visibility audit."}</span>
+            ${isAccess
+              ? html`<div class="add-member-filters" role="group" aria-label="Show member kinds">
+                  <button type="button"
+                    class="group-chip ${showGroups ? "on" : ""}"
+                    aria-pressed=${showGroups ? "true" : "false"}
+                    @click=${() => this._toggleAddMemberFilter("groups")}>
+                    <span class="dot"></span>Roles
+                  </button>
+                  <button type="button"
+                    class="group-chip ${showUsers ? "on" : ""}"
+                    aria-pressed=${showUsers ? "true" : "false"}
+                    @click=${() => this._toggleAddMemberFilter("users")}>
+                    <span class="dot"></span>Individual users
+                  </button>
+                </div>`
+              : nothing}
+            <span class="hint" style="display:block;margin-top:8px">${isRole
+              ? (editing
+                ? "Click to add — membership saves immediately."
+                : "Add people who share this role.")
+              : (editing
+                ? "Nest Roles here. Individual users are an exception."
+                : "Prefer nesting Roles. Users need a confirmation.")}</span>
           </div>
           <div class="user-picker panel-col-body">
+            ${showGroups && isAccess
+              ? html`
+                  <p class="picker-section-title">Roles</p>
+                  ${roleNestOptions.length === 0
+                    ? html`<div style="padding:8px 12px;color:var(--hg-text-secondary);font-size:0.85rem">No roles to nest.</div>`
+                    : roleNestOptions.map((g) => html`
+                        <button type="button" class="user-option"
+                          @click=${() => this._addGroupMember(g.id)}>
+                          <div class="avatar group">${this._renderHaIcon(g.icon || this._kindIcon(g.kind))}</div>
+                          <div class="member-meta">
+                            <strong>${g.name}</strong>
+                            <span>${this._kindLabel(g.kind, { shortLabel: true })} · ${g.id}</span>
+                          </div>
+                        </button>
+                      `)}
+                  ${accessNestOptions.length
+                    ? html`
+                        <p class="picker-section-title">Access groups</p>
+                        ${accessNestOptions.map((g) => html`
+                          <button type="button" class="user-option"
+                            @click=${() => this._addGroupMember(g.id)}>
+                            <div class="avatar group">${this._renderHaIcon(g.icon || this._kindIcon(g.kind))}</div>
+                            <div class="member-meta">
+                              <strong>${g.name}</strong>
+                              <span>Access · ${g.id}</span>
+                            </div>
+                          </button>
+                        `)}
+                      `
+                    : nothing}
+                `
+              : nothing}
             ${showUsers
               ? html`
-                  <p class="picker-section-title">Home Assistant users</p>
+                  <p class="picker-section-title">${isAccess ? "Individual users (exception)" : "Home Assistant users"}</p>
                   ${availableUsers.length === 0
                     ? html`<div style="padding:8px 12px;color:var(--hg-text-secondary);font-size:0.85rem">No matching users.</div>`
                     : availableUsers.map((u) => html`
@@ -2971,23 +3617,6 @@ class VizGroupsPanel extends LitElement {
                           <div class="member-meta">
                             <strong>${u.name}</strong>
                             <span>${u.id}</span>
-                          </div>
-                        </button>
-                      `)}
-                `
-              : nothing}
-            ${showGroups
-              ? html`
-                  <p class="picker-section-title">Groups</p>
-                  ${availableGroups.length === 0
-                    ? html`<div style="padding:8px 12px;color:var(--hg-text-secondary);font-size:0.85rem">No other groups to nest.</div>`
-                    : availableGroups.map((g) => html`
-                        <button type="button" class="user-option"
-                          @click=${() => this._addGroupMember(g.id)}>
-                          <div class="avatar group">${this._renderHaIcon(g.icon || "mdi:account-group")}</div>
-                          <div class="member-meta">
-                            <strong>${g.name}</strong>
-                            <span>Group · ${g.id}</span>
                           </div>
                         </button>
                       `)}
@@ -3130,6 +3759,75 @@ class VizGroupsPanel extends LitElement {
     return nothing;
   }
 
+  _askBindRoleAck() {
+    return new Promise((resolve) => {
+      this._bindRoleAckPrompt = { resolve };
+    });
+  }
+
+  _resolveBindRoleAck(choice) {
+    const prompt = this._bindRoleAckPrompt;
+    this._bindRoleAckPrompt = null;
+    if (prompt && typeof prompt.resolve === "function") {
+      prompt.resolve(choice);
+    }
+  }
+
+  _renderBindRoleAckPrompt() {
+    const prompt = this._bindRoleAckPrompt;
+    if (!prompt) return nothing;
+    return html`
+      <div class="overlap-modal-backdrop" role="presentation"
+        @click=${(e) => {
+          if (e.target === e.currentTarget) this._resolveBindRoleAck("cancel");
+        }}>
+        <div class="overlap-modal" role="dialog" aria-modal="true"
+          aria-labelledby="hg-role-bind-title">
+          <h3 id="hg-role-bind-title">Roles aren’t meant for visibility</h3>
+          <p>
+            Nest the Role under an Access group, then bind that Access group.
+            Showing Roles here is only for rare cases.
+          </p>
+          <div class="toolbar">
+            <button type="button" class="btn btn-ghost"
+              @click=${() => this._resolveBindRoleAck("cancel")}>Cancel</button>
+            <button type="button" class="btn btn-primary"
+              @click=${() => this._resolveBindRoleAck("ok")}>Show Roles anyway</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async _toggleBindShowRoles() {
+    if (this._bindShowRoles) {
+      this._setBindShowRoles(false);
+      return;
+    }
+    if (this._bindRoleAckPrompt) return;
+    const choice = await this._askBindRoleAck();
+    if (choice === "ok") this._setBindShowRoles(true);
+  }
+
+  _toggleDraftGroup(field, groupId) {
+    const d = this._bindingDraft;
+    if (!d || !groupId) return;
+    const kind = this._normalizeKind(
+      (this._groups.find((g) => g.id === groupId) || {}).kind
+    );
+    if (kind === GROUP_KIND_ROLE && !this._bindShowRoles) {
+      // Should not appear unless show-roles is on; ignore.
+      return;
+    }
+    const list = new Set(d[field] || []);
+    if (list.has(groupId)) list.delete(groupId);
+    else list.add(groupId);
+    this._bindingDraft = { ...d, [field]: [...list] };
+    if (kind === GROUP_KIND_ROLE) {
+      this._setClipStatus("Roles aren’t meant to be bound directly — prefer an Access group.");
+    }
+  }
+
   _renderBindGroupsStep() {
     const d = this._bindingDraft;
     if (!d) return nothing;
@@ -3139,6 +3837,7 @@ class VizGroupsPanel extends LitElement {
     const includeMode = d.include_mode === "all" ? "all" : "any";
     const effectiveIds = this._draftEffectiveUsers(d);
     const multiInclude = (d.include || []).length > 1;
+    const pickerGroups = this._bindingPickerGroups();
     return html`
       <div class="bind-sheet">
         <div class="toolbar" style="margin:0 0 10px">
@@ -3152,22 +3851,25 @@ class VizGroupsPanel extends LitElement {
           on <code>${d.dashboard_url_path}</code>.
         </p>
         <div class="field">
-          <h4>These groups can see this dashboard element.</h4>
+          <h4>These Access groups can see this dashboard element.</h4>
           <p class="hint" style="margin:6px 0 0">
             ${includeMode === "all"
-              ? "Users must belong to every selected group (AND)."
-              : "Users in any selected group can see it (OR)."}
+              ? "Users must belong to every selected Access group (AND)."
+              : "Users in any selected Access group can see it (OR)."}
           </p>
           <div class="group-chip-grid" style="margin-top:8px">
-            ${this._groups.length
-              ? this._groups.map(
+            ${pickerGroups.length
+              ? pickerGroups.map(
                   (g) => html`<button type="button"
                     class="group-chip ${include.has(g.id) ? "on" : ""}"
                     @click=${() => this._toggleDraftGroup("include", g.id)}>
                     <span class="dot"></span>${g.name}
+                    ${this._normalizeKind(g.kind) === GROUP_KIND_ROLE
+                      ? html` · Role`
+                      : nothing}
                   </button>`
                 )
-              : html`<span class="hint">Create a group first.</span>`}
+              : html`<span class="hint">Create an Access group first.</span>`}
           </div>
         </div>
         ${(d.include || []).length
@@ -3194,7 +3896,7 @@ class VizGroupsPanel extends LitElement {
           <div class="field" style="margin-top:10px">
             <h4>These groups cannot see this dashboard element.</h4>
             <div class="group-chip-grid" style="margin-top:8px">
-              ${this._groups.map(
+              ${pickerGroups.map(
                 (g) => html`<button type="button"
                   class="group-chip warn ${exclude.has(g.id) ? "on" : ""}"
                   @click=${() => this._toggleDraftGroup("exclude", g.id)}>
@@ -3204,7 +3906,7 @@ class VizGroupsPanel extends LitElement {
             </div>
           </div>
         </details>
-        <details class="advanced" ?open=${this._advancedLocatorOpen || includeMode === "all"}
+        <details class="advanced" ?open=${this._advancedLocatorOpen || includeMode === "all" || this._bindShowRoles}
           @toggle=${(e) => (this._advancedLocatorOpen = e.target.open)}>
           <summary>Advanced${includeMode === "all" ? " · AND include" : ""}</summary>
           <div class="field" style="margin-top:12px">
@@ -3223,6 +3925,16 @@ class VizGroupsPanel extends LitElement {
                   ? "Only users who are in every include group will see this element."
                   : "AND only matters when more than one include group is selected.")
                 : "Default. Selecting multiple include groups unions their members."}
+            </p>
+          </div>
+          <div class="field">
+            <label>Show Roles in pickers</label>
+            <button type="button" class="btn btn-ghost btn-sm"
+              @click=${() => this._toggleBindShowRoles()}>
+              ${this._bindShowRoles ? "Hide Roles" : "Show Roles too"}
+            </button>
+            <p class="hint" style="margin:6px 0 0">
+              Roles aren’t meant to be bound directly. Nest them under an Access group instead.
             </p>
           </div>
           <div class="field">
@@ -3575,7 +4287,7 @@ class VizGroupsPanel extends LitElement {
         <h2 class="section-title">All group sensors</h2>
         <div>
           ${this._groups.map((group) => {
-            const entityId = `sensor.vizgroups_${group.id}`;
+            const entityId = this._sensorEntityId(group);
             const ids = group.effective_user_ids
               || (group.members || [])
                 .filter((m) => !m.type || m.type === "user")
@@ -3592,11 +4304,13 @@ class VizGroupsPanel extends LitElement {
               .filter(Boolean);
             return html`<div class="sensor-item">
               <strong>${group.name}</strong>
+              <div style="margin:4px 0">${this._renderKindChip(group.kind)}</div>
               <div class="sensor-entity"><code>${entityId}</code></div>
               <details class="sensor-more">
                 <summary>More attributes</summary>
                 <ul class="sensor-attrs">
                   <li><span class="k">State</span><span class="v">${count} (effective users)</span></li>
+                  <li><span class="k">Type</span><span class="v">${this._kindLabel(group.kind)}</span></li>
                   <li><span class="k">Group ID</span><span class="v"><code>${group.id}</code></span></li>
                   <li><span class="k">Members</span><span class="v">${fallbackIds.length ? fallbackIds.join(", ") : "—"}</span></li>
                   <li><span class="k">Member names</span><span class="v">${names.length ? names.join(", ") : "—"}</span></li>

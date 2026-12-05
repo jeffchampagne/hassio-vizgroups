@@ -8,10 +8,109 @@ MEMBER_TYPE_USER = "user"
 MEMBER_TYPE_GROUP = "group"
 MEMBER_TYPES = (MEMBER_TYPE_USER, MEMBER_TYPE_GROUP)
 
+# Group kinds (kept here so tests need no HA const). UI label for permission = Access.
+GROUP_KIND_ROLE = "role"
+GROUP_KIND_PERMISSION = "permission"
+GROUP_KINDS = (GROUP_KIND_ROLE, GROUP_KIND_PERMISSION)
+
+SENSOR_KIND_INFIX_ROLE = "role_"
+SENSOR_KIND_INFIX_ACCESS = "access_"
+
 # Include-group combine mode (kept here so membership tests need no HA const).
 INCLUDE_MODE_ANY = "any"
 INCLUDE_MODE_ALL = "all"
 INCLUDE_MODES = (INCLUDE_MODE_ANY, INCLUDE_MODE_ALL)
+
+
+def normalize_kind(value: Any) -> str | None:
+    """Return ``role`` / ``permission``, or ``None`` for missing/legacy untyped."""
+    if value is None:
+        return None
+    kind = str(value).strip().lower()
+    if not kind:
+        return None
+    # Accept UI synonyms.
+    if kind in ("access", "access_group", "access-group"):
+        return GROUP_KIND_PERMISSION
+    if kind not in GROUP_KINDS:
+        return None
+    return kind
+
+
+def sensor_object_id(
+    group_id: str,
+    kind: str | None = None,
+    *,
+    domain: str = "vizgroups",
+) -> str:
+    """HA sensor object_id for a group (without ``sensor.`` domain prefix).
+
+    Typed groups encode kind: ``vizgroups_role_<id>`` / ``vizgroups_access_<id>``.
+    Untyped/legacy groups keep ``vizgroups_<id>`` until classified.
+    """
+    gid = str(group_id or "").strip()
+    resolved = normalize_kind(kind)
+    if resolved == GROUP_KIND_ROLE:
+        return f"{domain}_{SENSOR_KIND_INFIX_ROLE}{gid}"
+    if resolved == GROUP_KIND_PERMISSION:
+        return f"{domain}_{SENSOR_KIND_INFIX_ACCESS}{gid}"
+    return f"{domain}_{gid}"
+
+
+def sensor_entity_id(
+    group_id: str,
+    kind: str | None = None,
+    *,
+    domain: str = "vizgroups",
+) -> str:
+    """Full entity_id ``sensor.vizgroups_(role_|access_|)<id>``."""
+    return f"sensor.{sensor_object_id(group_id, kind, domain=domain)}"
+
+
+def group_id_candidates_from_sensor_ref(value: str) -> list[str]:
+    """Expand a sensor entity / object id into possible stored group ids."""
+    needle = str(value or "").strip()
+    if not needle:
+        return []
+    for prefix in ("sensor.vizgroups_", "sensor.groups_", "vizgroups_", "groups_"):
+        if needle.startswith(prefix):
+            needle = needle.removeprefix(prefix)
+            break
+    candidates = [needle]
+    for infix in (SENSOR_KIND_INFIX_ROLE, SENSOR_KIND_INFIX_ACCESS):
+        if needle.startswith(infix):
+            bare = needle.removeprefix(infix)
+            if bare and bare not in candidates:
+                candidates.append(bare)
+    return candidates
+
+
+def filter_members_for_kind(
+    members: Iterable[Any],
+    kind: str | None,
+) -> list[dict[str, str]]:
+    """Enforce membership rules for a kind.
+
+    - Role: users only (nested groups dropped).
+    - Permission / untyped: users + nested groups kept.
+    """
+    refs = normalize_members(members)
+    resolved = normalize_kind(kind)
+    if resolved == GROUP_KIND_ROLE:
+        return [r for r in refs if r["type"] == MEMBER_TYPE_USER]
+    return refs
+
+
+def member_kind_violations(
+    members: Iterable[Any],
+    kind: str | None,
+) -> list[str]:
+    """Return short violation codes for illegal membership under ``kind``."""
+    resolved = normalize_kind(kind)
+    refs = normalize_members(members)
+    if resolved == GROUP_KIND_ROLE and any(r["type"] == MEMBER_TYPE_GROUP for r in refs):
+        return ["role_nested_groups"]
+    return []
 
 
 def normalize_user_ids(user_ids: Iterable[str], *, normalize_duplicates: bool = True) -> list[str]:

@@ -10,11 +10,15 @@ from uuid import uuid4
 
 from .const import LOCATOR_KINDS, MERGE_ENSURE_USER_BRANCH, MERGE_MODES
 from .membership import (
+    GROUP_KIND_PERMISSION,
+    GROUP_KIND_ROLE,
     INCLUDE_MODE_ANY,
     MEMBER_TYPE_GROUP,
     MEMBER_TYPE_USER,
+    filter_members_for_kind,
     members_from_legacy,
     normalize_include_mode,
+    normalize_kind,
     normalize_members,
 )
 
@@ -79,6 +83,8 @@ class Group:
     members: list[MemberRef] = field(default_factory=list)
     description: str = ""
     icon: str = "mdi:account-group"
+    # None = legacy untyped until classified (no silent default).
+    kind: str | None = None
     created: str = field(default_factory=_utcnow_iso)
     updated: str = field(default_factory=_utcnow_iso)
 
@@ -89,16 +95,15 @@ class Group:
 
     @member_user_ids.setter
     def member_user_ids(self, user_ids: list[str]) -> None:
-        """Replace direct users; preserve nested group members."""
+        """Replace direct users; preserve nested group members (unless Role)."""
         nested = [m for m in self.members if m.type == MEMBER_TYPE_GROUP]
         users = [
             MemberRef.user(str(uid))
             for uid in (user_ids or [])
             if uid and str(uid).strip()
         ]
-        self.members = _member_refs_from_dicts(
-            normalize_members([*users, *nested])
-        )
+        refs = filter_members_for_kind([*users, *nested], self.kind)
+        self.members = _member_refs_from_dicts(refs)
 
     @property
     def member_group_ids(self) -> list[str]:
@@ -106,7 +111,7 @@ class Group:
         return [m.id for m in self.members if m.type == MEMBER_TYPE_GROUP]
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "id": self.id,
             "name": self.name,
             "description": self.description,
@@ -118,20 +123,28 @@ class Group:
             "created": self.created,
             "updated": self.updated,
         }
+        # Omit kind when untyped so storage stays backward-compatible.
+        if self.kind is not None:
+            payload["kind"] = self.kind
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Group:
         raw_members = data.get("members")
+        kind = normalize_kind(data.get("kind"))
         refs = members_from_legacy(
             members=raw_members if raw_members is not None else None,
             member_user_ids_list=data.get("member_user_ids"),
             member_group_ids_list=data.get("member_group_ids"),
         )
+        # Do not strip nests on load for untyped/role-misclassified legacy data;
+        # enforce on save via store when kind is role.
         return cls(
             id=str(data["id"]),
             name=str(data.get("name") or data["id"]),
             description=str(data.get("description") or ""),
             icon=str(data.get("icon") or "mdi:account-group"),
+            kind=kind,
             members=_member_refs_from_dicts(refs),
             created=str(data.get("created") or _utcnow_iso()),
             updated=str(data.get("updated") or _utcnow_iso()),
@@ -297,6 +310,7 @@ def new_group(
     group_id: str | None = None,
     description: str = "",
     icon: str = "mdi:account-group",
+    kind: str | None = None,
     member_user_ids: list[str] | None = None,
     member_group_ids: list[str] | None = None,
     members: list[Any] | None = None,
@@ -304,16 +318,30 @@ def new_group(
     """Create a new group with a stable slug id."""
     gid = group_id or _slugify(name)
     now = _utcnow_iso()
-    refs = members_from_legacy(
-        members=members,
-        member_user_ids_list=member_user_ids,
-        member_group_ids_list=member_group_ids,
+    resolved_kind = normalize_kind(kind)
+    refs = filter_members_for_kind(
+        members_from_legacy(
+            members=members,
+            member_user_ids_list=member_user_ids,
+            member_group_ids_list=member_group_ids,
+        ),
+        resolved_kind,
     )
+    # Default icons by kind when caller left the generic group icon.
+    resolved_icon = icon or "mdi:account-group"
+    if resolved_icon == "mdi:account-group" and resolved_kind == GROUP_KIND_ROLE:
+        resolved_icon = "mdi:badge-account"
+    elif (
+        resolved_icon == "mdi:account-group"
+        and resolved_kind == GROUP_KIND_PERMISSION
+    ):
+        resolved_icon = "mdi:shield-key"
     return Group(
         id=gid,
         name=name,
         description=description,
-        icon=icon,
+        icon=resolved_icon,
+        kind=resolved_kind,
         members=_member_refs_from_dicts(refs),
         created=now,
         updated=now,

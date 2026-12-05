@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 from vizgroups.membership import (
+    GROUP_KIND_PERMISSION,
+    GROUP_KIND_ROLE,
     INCLUDE_MODE_ALL,
     INCLUDE_MODE_ANY,
     overlapping_direct_user_ids,
     effective_users,
+    filter_members_for_kind,
     flatten_all_groups,
     flatten_group_users,
+    group_id_candidates_from_sensor_ref,
     is_member,
+    member_kind_violations,
     members_from_legacy,
     normalize_include_mode,
+    normalize_kind,
     normalize_members,
     normalize_user_ids,
+    sensor_entity_id,
 )
-from vizgroups.models import Group, GroupExpression, MemberRef
+from vizgroups.models import Group, GroupExpression, MemberRef, new_group
 
 
 def test_normalize_dedupes_and_sorts() -> None:
@@ -341,3 +348,122 @@ def test_overlapping_direct_user_ids_with_nested_flatten() -> None:
     ]
     assert overlapping_direct_user_ids(parent_members, "building", tree) == ["u1"]
     assert overlapping_direct_user_ids(parent_members, "missing", tree) == []
+
+
+def test_normalize_kind_no_silent_default() -> None:
+    assert normalize_kind(None) is None
+    assert normalize_kind("") is None
+    assert normalize_kind("weird") is None
+    assert normalize_kind("role") == GROUP_KIND_ROLE
+    assert normalize_kind("permission") == GROUP_KIND_PERMISSION
+    assert normalize_kind("access") == GROUP_KIND_PERMISSION
+    assert normalize_kind("ACCESS_GROUP") == GROUP_KIND_PERMISSION
+
+
+def test_legacy_group_stays_untyped() -> None:
+    legacy = Group.from_dict(
+        {"id": "teachers", "name": "Teachers", "member_user_ids": ["u1"]}
+    )
+    assert legacy.kind is None
+    assert "kind" not in legacy.to_dict()
+
+
+def test_group_kind_roundtrip() -> None:
+    role = Group.from_dict(
+        {
+            "id": "teachers",
+            "name": "Teachers",
+            "kind": "role",
+            "members": [{"type": "user", "id": "u1"}],
+        }
+    )
+    assert role.kind == GROUP_KIND_ROLE
+    assert role.to_dict()["kind"] == GROUP_KIND_ROLE
+
+    access = new_group(
+        name="AOTW editors",
+        kind="permission",
+        members=[{"type": "group", "id": "teachers"}],
+    )
+    assert access.kind == GROUP_KIND_PERMISSION
+    assert access.icon == "mdi:shield-key"
+    assert access.member_group_ids == ["teachers"]
+
+
+def test_role_filters_nested_groups() -> None:
+    mixed = [
+        {"type": "user", "id": "u1"},
+        {"type": "group", "id": "staff"},
+    ]
+    assert filter_members_for_kind(mixed, GROUP_KIND_ROLE) == [
+        {"type": "user", "id": "u1"}
+    ]
+    assert member_kind_violations(mixed, GROUP_KIND_ROLE) == ["role_nested_groups"]
+    # Access / untyped keep nests; users on Access are soft-allowed (no violation).
+    assert filter_members_for_kind(mixed, GROUP_KIND_PERMISSION) == mixed
+    assert member_kind_violations(mixed, GROUP_KIND_PERMISSION) == []
+    assert filter_members_for_kind(mixed, None) == mixed
+
+
+def test_new_group_role_drops_nested_members() -> None:
+    group = new_group(
+        name="Teachers",
+        kind="role",
+        members=[
+            {"type": "user", "id": "u1"},
+            {"type": "group", "id": "staff"},
+        ],
+    )
+    assert [m.to_dict() for m in group.members] == [{"type": "user", "id": "u1"}]
+
+
+def test_sensor_entity_id_includes_kind() -> None:
+    assert sensor_entity_id("teachers", GROUP_KIND_ROLE) == (
+        "sensor.vizgroups_role_teachers"
+    )
+    assert sensor_entity_id("aotw", GROUP_KIND_PERMISSION) == (
+        "sensor.vizgroups_access_aotw"
+    )
+    # Untyped / legacy keeps prior pattern until classified.
+    assert sensor_entity_id("teachers", None) == "sensor.vizgroups_teachers"
+
+
+def test_group_id_candidates_from_typed_sensor() -> None:
+    assert group_id_candidates_from_sensor_ref(
+        "sensor.vizgroups_role_teachers"
+    ) == ["role_teachers", "teachers"]
+    assert group_id_candidates_from_sensor_ref(
+        "sensor.vizgroups_access_aotw"
+    ) == ["access_aotw", "aotw"]
+    assert group_id_candidates_from_sensor_ref("sensor.vizgroups_teachers") == [
+        "teachers"
+    ]
+
+
+def test_role_member_user_ids_setter_drops_nests() -> None:
+    group = Group(
+        id="teachers",
+        name="Teachers",
+        kind=GROUP_KIND_ROLE,
+        members=[MemberRef.user("u1"), MemberRef.group("staff")],
+    )
+    group.member_user_ids = ["u2"]
+    assert group.member_user_ids == ["u2"]
+    assert group.member_group_ids == []
+
+
+def test_or_and_empty_still_hold_with_kinds() -> None:
+    """OR/AND/empty fail-closed unchanged when groups are typed."""
+    tree = {
+        "teachers": [{"type": "user", "id": "u1"}, {"type": "user", "id": "u2"}],
+        "aotw": [{"type": "group", "id": "teachers"}, {"type": "user", "id": "u3"}],
+        "blocked": [{"type": "user", "id": "u2"}],
+    }
+    flat = flatten_all_groups(tree)
+    assert effective_users(["aotw"], [], flat) == ["u1", "u2", "u3"]
+    assert effective_users(["aotw", "teachers"], [], flat, include_mode=INCLUDE_MODE_ALL) == [
+        "u1",
+        "u2",
+    ]
+    assert effective_users(["aotw"], ["blocked"], flat) == ["u1", "u3"]
+    assert effective_users([], [], flat) == []
