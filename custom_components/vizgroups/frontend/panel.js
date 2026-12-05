@@ -1922,9 +1922,10 @@ class VizGroupsPanel extends LitElement {
   }
 
   /**
-   * Groups-list MEMBERS cell: direct user count (typed members + legacy) and
-   * nested-group count. Prefer effective user count when the backend provides
-   * it and it is at least the direct count (covers users reached only via nesting).
+   * Groups-list summary: Members column uses userCount + nestedGroupCount;
+   * Nested groups column uses named nestedRows chips (kept separate).
+   * Prefer effective user count when the backend provides it and it is at least
+   * the direct count (covers users reached only via nesting).
    */
   _groupListMemberSummary(group) {
     const members = this._membersFromGroup(group);
@@ -3363,10 +3364,11 @@ class VizGroupsPanel extends LitElement {
             ${this._renderSortTh("groups", "name", "Name")}
             <th>Type</th>
             <th>Members</th>
+            <th>Nested groups</th>
           </tr></thead>
           <tbody>
             ${groups.length === 0
-              ? html`<tr><td colspan="3">${allGroups.length
+              ? html`<tr><td colspan="4">${allGroups.length
                   ? "No groups in this view. Try Access or All."
                   : "No groups yet. Create one to get started."}</td></tr>`
               : groups.map(
@@ -3402,13 +3404,19 @@ class VizGroupsPanel extends LitElement {
                           ${nestedGroupCount
                             ? html`<span class="pill nested">${nestedGroupCount} group${nestedGroupCount === 1 ? "" : "s"}</span>`
                             : nothing}
-                          ${nestedRows.map((ng) => html`
-                            <span class="pill nested">
-                              ${this._renderHaIcon(ng.icon || "mdi:account-group")}
-                              ${ng.name || ng.id}
-                            </span>
-                          `)}
                         </div>
+                      </td>
+                      <td>
+                        ${nestedRows.length
+                          ? html`<div class="chip-row">
+                              ${nestedRows.map((ng) => html`
+                                <span class="pill nested">
+                                  ${this._renderHaIcon(ng.icon || "mdi:account-group")}
+                                  ${ng.name || ng.id}
+                                </span>
+                              `)}
+                            </div>`
+                          : html`<span class="hint">—</span>`}
                       </td>
                     </tr>
                   `;
