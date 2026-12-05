@@ -501,7 +501,8 @@ async def ws_save_group(
 
     def _apply_kind(group: Any) -> None:
         if kind_provided:
-            runtime.store.apply_kind(group, kind_value)
+            # Validates Access→Role binding guard; may clear Role parent nests.
+            runtime.store.change_kind(group, kind_value)
 
     # Rename when editing an existing group to a new id.
     if previous_id and group_id and previous_id != group_id:
@@ -515,7 +516,11 @@ async def ws_save_group(
         existing.icon = (
             msg.get("icon") or existing.icon or "mdi:account-group"
         ).strip()
-        _apply_kind(existing)
+        try:
+            _apply_kind(existing)
+        except ValueError as err:
+            connection.send_error(msg["id"], "kind_blocked", str(err))
+            return
         _apply_ws_members(runtime, existing, msg)
         existing.updated = utcnow_iso()
         await runtime.store.upsert_group(existing)
@@ -528,11 +533,17 @@ async def ws_save_group(
             existing.icon = (
                 msg.get("icon") or existing.icon or "mdi:account-group"
             ).strip()
-            _apply_kind(existing)
+            try:
+                _apply_kind(existing)
+            except ValueError as err:
+                connection.send_error(msg["id"], "kind_blocked", str(err))
+                return
             _apply_ws_members(runtime, existing, msg)
             existing.updated = utcnow_iso()
             await runtime.store.upsert_group(existing)
         else:
+            # New groups cannot yet be bound; still run change_kind for consistency
+            # when a kind is provided (no-op guard on empty bindings).
             group = new_group(
                 name=msg["name"].strip(),
                 group_id=group_id,
@@ -547,6 +558,12 @@ async def ws_save_group(
                 connection.send_error(
                     msg["id"], "exists", f"Group {group.id} already exists"
                 )
+                return
+            try:
+                if kind_provided:
+                    runtime.store.change_kind(group, kind_value)
+            except ValueError as err:
+                connection.send_error(msg["id"], "kind_blocked", str(err))
                 return
             await runtime.store.upsert_group(group)
     await runtime.async_refresh_sensors()

@@ -9,8 +9,12 @@ from homeassistant.helpers.storage import Store
 
 from .const import STORAGE_KEY, STORAGE_VERSION
 from .membership import (
+    GROUP_KIND_PERMISSION,
+    GROUP_KIND_ROLE,
     MEMBER_TYPE_GROUP,
     MEMBER_TYPE_USER,
+    access_to_role_block_message,
+    bindings_using_group,
     filter_members_for_kind,
     flatten_all_groups,
     group_id_candidates_from_sensor_ref,
@@ -18,6 +22,7 @@ from .membership import (
     normalize_kind,
     normalize_members,
     normalize_user_ids,
+    role_parents_nesting_group,
     sanitize_object_id_part,
 )
 from .models import Binding, Group, MemberRef, SyncMetadata, new_binding, new_group, utcnow_iso
@@ -125,6 +130,45 @@ class GroupsStore:
             [m.to_dict() for m in group.members], group.kind
         )
         group.members = [MemberRef(type=r["type"], id=r["id"]) for r in refs]
+
+    def bindings_for_group(self, group_id: str) -> list[dict[str, str]]:
+        """Bindings that include/exclude ``group_id`` (for Access→Role guards)."""
+        return bindings_using_group(group_id, self.bindings.values())
+
+    def remove_group_from_role_parents(self, group_id: str) -> list[str]:
+        """Drop ``group_id`` nests from Role parents. Returns touched parent ids."""
+        parents = role_parents_nesting_group(group_id, self.groups)
+        touched: list[str] = []
+        for parent_id in parents:
+            parent = self.groups.get(parent_id)
+            if not parent:
+                continue
+            kept = [
+                m
+                for m in parent.members
+                if not (m.type == MEMBER_TYPE_GROUP and m.id == group_id)
+            ]
+            if len(kept) != len(parent.members):
+                parent.members = kept
+                parent.updated = utcnow_iso()
+                touched.append(parent_id)
+        return touched
+
+    def change_kind(self, group: Group, kind: Any) -> None:
+        """Change group kind with Access→Role binding guard + Role parent cleanup.
+
+        Raises ``ValueError`` with a concise non-technical message when converting
+        to Role while the group is still used in Manage visibility bindings.
+        """
+        new_kind = normalize_kind(kind)
+        if new_kind == GROUP_KIND_ROLE:
+            refs = self.bindings_for_group(group.id)
+            if refs:
+                raise ValueError(access_to_role_block_message(refs))
+        # Role → Access (or any → Access): Roles are flat — clear illegal nests.
+        if new_kind == GROUP_KIND_PERMISSION:
+            self.remove_group_from_role_parents(group.id)
+        self.apply_kind(group, new_kind)
 
     async def upsert_group(self, group: Group) -> Group:
         # Drop self-refs; normalize typed members; enforce kind rules.

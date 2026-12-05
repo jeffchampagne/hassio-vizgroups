@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import pytest
+
 from vizgroups.membership import (
     GROUP_KIND_PERMISSION,
     GROUP_KIND_ROLE,
     INCLUDE_MODE_ALL,
     INCLUDE_MODE_ANY,
+    access_to_role_block_message,
+    binding_uses_group,
+    bindings_using_group,
     overlapping_direct_user_ids,
     effective_users,
     filter_members_for_kind,
@@ -20,11 +25,13 @@ from vizgroups.membership import (
     normalize_kind,
     normalize_members,
     normalize_user_ids,
+    role_parents_nesting_group,
     sanitize_object_id_part,
     sensor_entity_id,
     sensor_object_id,
 )
-from vizgroups.models import Group, GroupExpression, MemberRef, new_group
+from vizgroups.models import Group, GroupExpression, MemberRef, new_binding, new_group
+from vizgroups.store import GroupsStore
 
 
 def test_normalize_dedupes_and_sorts() -> None:
@@ -516,3 +523,128 @@ def test_or_and_empty_still_hold_with_kinds() -> None:
     ]
     assert effective_users(["aotw"], ["blocked"], flat) == ["u1", "u3"]
     assert effective_users([], [], flat) == []
+
+
+def test_bindings_using_group_include_and_exclude() -> None:
+    bindings = [
+        {
+            "id": "b1",
+            "label": "Apartment of the Week",
+            "dashboard_url_path": "lovelace",
+            "expression": {"include": ["aotw"], "exclude": []},
+        },
+        {
+            "id": "b2",
+            "label": "Open Doors",
+            "expression": {"include": ["staff"], "exclude": ["aotw"]},
+        },
+        {
+            "id": "b3",
+            "label": "Other",
+            "expression": {"include": ["staff"], "exclude": []},
+        },
+    ]
+    assert binding_uses_group(bindings[0], "aotw") is True
+    assert binding_uses_group(bindings[2], "aotw") is False
+    refs = bindings_using_group("aotw", bindings)
+    assert [r["id"] for r in refs] == ["b1", "b2"]
+    assert refs[0]["label"] == "Apartment of the Week"
+
+
+def test_access_to_role_block_message_lists_or_counts() -> None:
+    one = [{"id": "b1", "label": "AOTW"}]
+    assert access_to_role_block_message(one) == (
+        "Remove this group from Manage visibility first: AOTW."
+    )
+    three = [
+        {"id": "b1", "label": "A"},
+        {"id": "b2", "label": "B"},
+        {"id": "b3", "label": "C"},
+    ]
+    assert access_to_role_block_message(three) == (
+        "Remove this group from Manage visibility first (3 places): A, B, C."
+    )
+    many = [{"id": f"b{i}", "label": f"L{i}"} for i in range(6)]
+    msg = access_to_role_block_message(many)
+    assert "6 places" in msg
+    assert "L0" not in msg
+
+
+def test_role_parents_nesting_group_only_roles() -> None:
+    groups = {
+        "teachers": {
+            "kind": "role",
+            "members": [{"type": "group", "id": "aotw"}],
+        },
+        "access-shell": {
+            "kind": "permission",
+            "members": [{"type": "group", "id": "aotw"}],
+        },
+        "aotw": {"kind": "role", "members": [{"type": "user", "id": "u1"}]},
+    }
+    assert role_parents_nesting_group("aotw", groups) == ["teachers"]
+
+
+def test_store_change_kind_blocks_access_to_role_when_bound() -> None:
+    store = GroupsStore(hass=object())  # type: ignore[arg-type]
+    access = new_group(
+        name="AOTW editors",
+        group_id="aotw",
+        kind=GROUP_KIND_PERMISSION,
+        members=[{"type": "group", "id": "teachers"}],
+    )
+    store.groups[access.id] = access
+    store.bindings["b1"] = new_binding(
+        expression=GroupExpression(include=["aotw"], exclude=[]),
+        dashboard_url_path="lovelace",
+        locator={"kind": "card", "view_index": 0, "card_index": 0},
+        label="Apartment of the Week",
+        binding_id="b1",
+    )
+    with pytest.raises(ValueError, match="Manage visibility"):
+        store.change_kind(access, GROUP_KIND_ROLE)
+    assert access.kind == GROUP_KIND_PERMISSION
+    assert access.member_group_ids == ["teachers"]
+
+
+def test_store_change_kind_role_to_access_clears_role_parents() -> None:
+    store = GroupsStore(hass=object())  # type: ignore[arg-type]
+    teachers = new_group(
+        name="Teachers",
+        group_id="teachers",
+        kind=GROUP_KIND_ROLE,
+        members=[{"type": "user", "id": "u1"}],
+    )
+    # Illegal Role→Role nest (legacy / bypass); must clear on Role→Access.
+    teachers.members = [MemberRef.user("u1"), MemberRef.group("staff")]
+    staff = new_group(
+        name="Staff",
+        group_id="staff",
+        kind=GROUP_KIND_ROLE,
+        members=[{"type": "user", "id": "u2"}],
+    )
+    store.groups[teachers.id] = teachers
+    store.groups[staff.id] = staff
+
+    store.change_kind(staff, GROUP_KIND_PERMISSION)
+    assert staff.kind == GROUP_KIND_PERMISSION
+    assert teachers.member_group_ids == []
+    assert teachers.member_user_ids == ["u1"]
+
+
+def test_store_change_kind_access_to_role_ok_when_unbound() -> None:
+    store = GroupsStore(hass=object())  # type: ignore[arg-type]
+    access = new_group(
+        name="AOTW editors",
+        group_id="aotw",
+        kind=GROUP_KIND_PERMISSION,
+        members=[
+            {"type": "user", "id": "u1"},
+            {"type": "group", "id": "teachers"},
+        ],
+    )
+    store.groups[access.id] = access
+    store.change_kind(access, GROUP_KIND_ROLE)
+    assert access.kind == GROUP_KIND_ROLE
+    assert access.member_user_ids == ["u1"]
+    assert access.member_group_ids == []
