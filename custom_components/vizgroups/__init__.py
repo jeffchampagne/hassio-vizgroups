@@ -363,7 +363,8 @@ class GroupsRuntime:
             if "icon" in call.data:
                 group.icon = call.data["icon"]
             if "kind" in call.data:
-                self.store.apply_kind(group, call.data.get("kind"))
+                # Access→Role blocked while group is used in bindings.
+                self.store.change_kind(group, call.data.get("kind"))
             if any(
                 k in call.data for k in ("members", "member_user_ids", "member_group_ids")
             ):

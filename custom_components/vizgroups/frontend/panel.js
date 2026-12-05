@@ -2567,6 +2567,15 @@ class VizGroupsPanel extends LitElement {
       this._error = "Group ID is required";
       return;
     }
+    // Access → Role hard guard (UI + backend). Use selected id when renaming.
+    if (kind === GROUP_KIND_ROLE) {
+      const checkId = this._selectedGroupId || groupId;
+      const used = this._bindingsUsingGroup(checkId);
+      if (used.length) {
+        this._error = this._accessToRoleBlockMessage(used);
+        return;
+      }
+    }
     // Let any in-flight membership autosave finish (or be superseded by this write).
     this._memberSaveSeq += 1;
     if (this._memberSavePromise) {
@@ -2600,6 +2609,12 @@ class VizGroupsPanel extends LitElement {
     if (!group) return;
     const resolved = this._normalizeKind(kind);
     if (!resolved) return;
+    if (resolved === GROUP_KIND_ROLE) {
+      const used = this._bindingsUsingGroup(groupId);
+      if (used.length) {
+        throw new Error(this._accessToRoleBlockMessage(used));
+      }
+    }
     let members = this._membersFromGroup(group);
     if (resolved === GROUP_KIND_ROLE) {
       members = members.filter((m) => m.type === "user");
@@ -2620,17 +2635,75 @@ class VizGroupsPanel extends LitElement {
     const pending = Object.entries(choices).filter(
       ([, kind]) => kind === GROUP_KIND_ROLE || kind === GROUP_KIND_PERMISSION
     );
-    for (const [groupId, kind] of pending) {
-      await this._classifyGroup(groupId, kind);
+    try {
+      for (const [groupId, kind] of pending) {
+        await this._classifyGroup(groupId, kind);
+      }
+      this._migrationChoices = {};
+    } catch (err) {
+      this._error = err?.message || String(err);
     }
-    this._migrationChoices = {};
   }
 
   _setMigrationChoice(groupId, kind) {
+    if (
+      kind === GROUP_KIND_ROLE
+      && this._bindingsUsingGroup(groupId).length > 0
+    ) {
+      this._error = this._accessToRoleBlockMessage(this._bindingsUsingGroup(groupId));
+      return;
+    }
     this._migrationChoices = {
       ...(this._migrationChoices || {}),
       [groupId]: kind,
     };
+  }
+
+  _bindingsUsingGroup(groupId) {
+    const gid = this._normId(groupId);
+    if (!gid) return [];
+    return (this._bindings || []).filter((b) => {
+      const include = b.expression?.include || [];
+      const exclude = b.expression?.exclude || [];
+      return include.includes(gid) || exclude.includes(gid);
+    });
+  }
+
+  _bindingDisplayLabel(binding) {
+    return this._displayLabel(
+      binding?.label || binding?.breadcrumb || binding?.dashboard_url_path || binding?.id || "Untitled"
+    );
+  }
+
+  _accessToRoleBlockMessage(bindings) {
+    const rows = bindings || [];
+    const count = rows.length;
+    if (!count) {
+      return "Remove this group from Manage visibility first, then try again.";
+    }
+    const labels = rows.map((b) => this._bindingDisplayLabel(b));
+    if (count === 1) {
+      return `Remove this group from Manage visibility first: ${labels[0]}.`;
+    }
+    if (count <= 5) {
+      return `Remove this group from Manage visibility first (${count} places): ${labels.join(", ")}.`;
+    }
+    return (
+      `Remove this group from Manage visibility first (${count} places). `
+      + "Clear those visibility settings, then try again."
+    );
+  }
+
+  _roleParentsNesting(groupId) {
+    const gid = this._normId(groupId);
+    if (!gid) return [];
+    return (this._groups || []).filter((g) => {
+      if (this._normId(g.id) === gid) return false;
+      if (this._normalizeKind(g.kind) !== GROUP_KIND_ROLE) return false;
+      return this._membersFromGroup(g).some(
+        (m) => m.type === "group" && this._normId(m.id) === gid
+      );
+    });
   }
 
   async _changeDraftKind(nextKind) {
@@ -2639,28 +2712,27 @@ class VizGroupsPanel extends LitElement {
     const current = this._normalizeKind(this._draft.kind);
     if (!next || next === current) return;
 
+    // Access → Role: hard block while used in any visibility binding.
     if (next === GROUP_KIND_ROLE) {
+      const gid = this._selectedGroupId || this._draft.group_id;
+      const used = this._bindingsUsingGroup(gid);
+      if (used.length) {
+        this._error = this._accessToRoleBlockMessage(used);
+        // Force re-render so the select stays on the current kind.
+        this._draft = { ...this._draft };
+        return;
+      }
       const nested = (this._draft.members || []).filter((m) => m.type === "group");
-      const usedInBinding =
-        !!this._selectedGroupId
-        && this._bindings.some((b) => {
-          const include = b.expression?.include || [];
-          const exclude = b.expression?.exclude || [];
-          return (
-            include.includes(this._selectedGroupId)
-            || exclude.includes(this._selectedGroupId)
-          );
-        });
-      let message =
-        "Changing to a Role removes nested groups. Roles only include people.";
-      if (usedInBinding) {
-        message +=
-          " This group is used in Manage visibility — prefer an Access group for that.";
+      if (nested.length) {
+        const ok = confirm(
+          "Changing to a Role removes nested groups. Roles only include people. Continue?"
+        );
+        if (!ok) {
+          this._draft = { ...this._draft };
+          return;
+        }
       }
-      if (nested.length || usedInBinding) {
-        const ok = confirm(message + " Continue?");
-        if (!ok) return;
-      }
+      this._error = "";
       this._draft = {
         ...this._draft,
         kind: next,
@@ -2674,6 +2746,22 @@ class VizGroupsPanel extends LitElement {
       return;
     }
 
+    // Role → Access: warn when nested under other Roles (those nests will clear).
+    const gid = this._selectedGroupId || this._draft.group_id;
+    const roleParents = this._roleParentsNesting(gid);
+    if (roleParents.length) {
+      const names = roleParents.map((g) => g.name || g.id).join(", ");
+      const ok = confirm(
+        `This group is nested under Role${roleParents.length === 1 ? "" : "s"}: ${names}. `
+        + "Those nests will be removed because Roles only include people. Continue?"
+      );
+      if (!ok) {
+        this._draft = { ...this._draft };
+        return;
+      }
+    }
+
+    this._error = "";
     this._draft = {
       ...this._draft,
       kind: next,
@@ -3183,6 +3271,7 @@ class VizGroupsPanel extends LitElement {
                 <label>
                   <input type="radio" name=${`mig-${g.id}`}
                     .checked=${choice === GROUP_KIND_ROLE}
+                    ?disabled=${this._bindingsUsingGroup(g.id).length > 0}
                     @change=${() => this._setMigrationChoice(g.id, GROUP_KIND_ROLE)} />
                   Role
                 </label>
@@ -3199,6 +3288,11 @@ class VizGroupsPanel extends LitElement {
                   Skip
                 </label>
               </div>
+              ${this._bindingsUsingGroup(g.id).length
+                ? html`<div class="hint" style="margin-top:6px">
+                    Used in Manage visibility — choose Access, or remove it from visibility first to use Role.
+                  </div>`
+                : nothing}
             </div>
           `;
         })}
@@ -3630,7 +3724,10 @@ class VizGroupsPanel extends LitElement {
                 <option value=${GROUP_KIND_ROLE}>Role</option>
                 <option value=${GROUP_KIND_PERMISSION}>Access group</option>
               </select>
-              <span class="hint">Changing type can remove nested members or affect visibility.</span>
+              <span class="hint">
+                Access → Role only works after this group is removed from all Manage visibility settings.
+                Role → Access is allowed; nests under other Roles are cleared.
+              </span>
             </div>
           </details>
           <div class="toolbar">
