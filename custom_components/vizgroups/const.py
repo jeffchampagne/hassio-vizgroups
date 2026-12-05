@@ -35,7 +35,7 @@ EVENT_MEMBERSHIP_CHANGED = f"{DOMAIN}_membership_changed"
 
 PANEL_PATH = "vizgroups"
 PANEL_ELEMENT = "vizgroups-panel"
-PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=role-access1"
+PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=hyphen-oid1"
 PANEL_ICON = "mdi:account-group"
 
 # Group kinds (AGDLP-style). Persist as role | permission; UI labels Role / Access.

@@ -18,6 +18,7 @@ from .membership import (
     normalize_kind,
     normalize_members,
     normalize_user_ids,
+    sanitize_object_id_part,
 )
 from .models import Binding, Group, MemberRef, SyncMetadata, new_binding, new_group, utcnow_iso
 
@@ -58,9 +59,19 @@ class GroupsStore:
     def get_group(self, group_id: str) -> Group | None:
         if group_id in self.groups:
             return self.groups[group_id]
-        for candidate in group_id_candidates_from_sensor_ref(group_id):
+        candidates = group_id_candidates_from_sensor_ref(group_id)
+        for candidate in candidates:
             if candidate in self.groups:
                 return self.groups[candidate]
+        # Sensor object_ids sanitize hyphens → underscores; match storage ids
+        # that still use hyphens (e.g. aotw-global-admins).
+        for candidate in candidates or [group_id]:
+            needle = sanitize_object_id_part(candidate)
+            if not needle:
+                continue
+            for gid, group in self.groups.items():
+                if sanitize_object_id_part(gid) == needle:
+                    return group
         return None
 
     def get_binding(self, binding_id: str) -> Binding | None:

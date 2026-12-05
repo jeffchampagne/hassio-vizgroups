@@ -37,6 +37,15 @@ def normalize_kind(value: Any) -> str | None:
     return kind
 
 
+def sanitize_object_id_part(value: str) -> str:
+    """Make a group-id fragment safe for HA entity object_id.
+
+    Storage group ids may contain hyphens (``_slugify``), but HA object_ids
+    only allow ``[a-z0-9_]``. Storage ids themselves are left unchanged.
+    """
+    return str(value or "").strip().lower().replace("-", "_")
+
+
 def sensor_object_id(
     group_id: str,
     kind: str | None = None,
@@ -47,8 +56,9 @@ def sensor_object_id(
 
     Typed groups encode kind: ``vizgroups_role_<id>`` / ``vizgroups_access_<id>``.
     Untyped/legacy groups keep ``vizgroups_<id>`` until classified.
+    Hyphens in ``group_id`` are replaced with underscores for HA validity.
     """
-    gid = str(group_id or "").strip()
+    gid = sanitize_object_id_part(group_id)
     resolved = normalize_kind(kind)
     if resolved == GROUP_KIND_ROLE:
         return f"{domain}_{SENSOR_KIND_INFIX_ROLE}{gid}"
@@ -63,12 +73,16 @@ def sensor_entity_id(
     *,
     domain: str = "vizgroups",
 ) -> str:
-    """Full entity_id ``sensor.vizgroups_(role_|access_|)<id>``."""
+    """Full entity_id ``sensor.vizgroups_(role_|access_|)<sanitized_id>``."""
     return f"sensor.{sensor_object_id(group_id, kind, domain=domain)}"
 
 
 def group_id_candidates_from_sensor_ref(value: str) -> list[str]:
-    """Expand a sensor entity / object id into possible stored group ids."""
+    """Expand a sensor entity / object id into possible stored group ids.
+
+    Includes both underscored (entity-safe) and hyphenated forms so lookups
+    still resolve groups whose storage id contains hyphens.
+    """
     needle = str(value or "").strip()
     if not needle:
         return []
@@ -76,12 +90,17 @@ def group_id_candidates_from_sensor_ref(value: str) -> list[str]:
         if needle.startswith(prefix):
             needle = needle.removeprefix(prefix)
             break
-    candidates = [needle]
+    raw = [needle]
     for infix in (SENSOR_KIND_INFIX_ROLE, SENSOR_KIND_INFIX_ACCESS):
         if needle.startswith(infix):
             bare = needle.removeprefix(infix)
-            if bare and bare not in candidates:
-                candidates.append(bare)
+            if bare and bare not in raw:
+                raw.append(bare)
+    candidates: list[str] = []
+    for part in raw:
+        for variant in (part, part.replace("_", "-"), sanitize_object_id_part(part)):
+            if variant and variant not in candidates:
+                candidates.append(variant)
     return candidates
 
 

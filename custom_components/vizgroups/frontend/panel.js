@@ -1366,6 +1366,11 @@ class VizGroupsPanel extends LitElement {
     return "mdi:account-group";
   }
 
+  /** Match backend membership.sanitize_object_id_part (HA object_id safe). */
+  _sanitizeObjectIdPart(value) {
+    return String(value || "").trim().toLowerCase().replace(/-/g, "_");
+  }
+
   _sensorEntityId(group) {
     if (!group) return "";
     if (group.sensor_entity_id) return group.sensor_entity_id;
@@ -1376,7 +1381,8 @@ class VizGroupsPanel extends LitElement {
         : kind === GROUP_KIND_PERMISSION
           ? "access_"
           : "";
-    return `sensor.vizgroups_${infix}${group.id}`;
+    // Storage group ids may contain hyphens; HA object_ids cannot.
+    return `sensor.vizgroups_${infix}${this._sanitizeObjectIdPart(group.id)}`;
   }
 
   _renderKindChip(kind, { setType = false } = {}) {

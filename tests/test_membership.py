@@ -20,7 +20,9 @@ from vizgroups.membership import (
     normalize_kind,
     normalize_members,
     normalize_user_ids,
+    sanitize_object_id_part,
     sensor_entity_id,
+    sensor_object_id,
 )
 from vizgroups.models import Group, GroupExpression, MemberRef, new_group
 
@@ -428,16 +430,63 @@ def test_sensor_entity_id_includes_kind() -> None:
     assert sensor_entity_id("teachers", None) == "sensor.vizgroups_teachers"
 
 
+def test_sanitize_object_id_part_replaces_hyphens() -> None:
+    assert sanitize_object_id_part("aotw-global-admins") == "aotw_global_admins"
+    assert sanitize_object_id_part("Teachers") == "teachers"
+    assert sanitize_object_id_part("already_ok") == "already_ok"
+
+
+def test_sensor_entity_id_sanitizes_hyphenated_group_ids() -> None:
+    """HA rejects hyphens in object_id; storage group id may still use them."""
+    gid = "aotw-global-admins"
+    assert sensor_object_id(gid, None) == "vizgroups_aotw_global_admins"
+    assert sensor_entity_id(gid, None) == "sensor.vizgroups_aotw_global_admins"
+    assert sensor_entity_id(gid, GROUP_KIND_ROLE) == (
+        "sensor.vizgroups_role_aotw_global_admins"
+    )
+    assert sensor_entity_id(gid, GROUP_KIND_PERMISSION) == (
+        "sensor.vizgroups_access_aotw_global_admins"
+    )
+    # Reclassify only changes kind infix; sanitized id stays stable.
+    assert "aotw-global-admins" not in sensor_entity_id(gid, GROUP_KIND_ROLE)
+
+
+def test_hyphenated_group_storage_id_unchanged() -> None:
+    group = new_group(
+        name="AOTW Global Admins",
+        group_id="aotw-global-admins",
+        kind="role",
+        members=[{"type": "user", "id": "u1"}],
+    )
+    assert group.id == "aotw-global-admins"
+    assert group.to_dict()["id"] == "aotw-global-admins"
+    assert sensor_entity_id(group.id, group.kind) == (
+        "sensor.vizgroups_role_aotw_global_admins"
+    )
+
+
 def test_group_id_candidates_from_typed_sensor() -> None:
     assert group_id_candidates_from_sensor_ref(
         "sensor.vizgroups_role_teachers"
-    ) == ["role_teachers", "teachers"]
+    ) == ["role_teachers", "role-teachers", "teachers"]
     assert group_id_candidates_from_sensor_ref(
         "sensor.vizgroups_access_aotw"
-    ) == ["access_aotw", "aotw"]
+    ) == ["access_aotw", "access-aotw", "aotw"]
     assert group_id_candidates_from_sensor_ref("sensor.vizgroups_teachers") == [
         "teachers"
     ]
+
+
+def test_group_id_candidates_resolve_hyphenated_storage_ids() -> None:
+    candidates = group_id_candidates_from_sensor_ref(
+        "sensor.vizgroups_role_aotw_global_admins"
+    )
+    assert "aotw-global-admins" in candidates
+    assert "aotw_global_admins" in candidates
+    legacy = group_id_candidates_from_sensor_ref(
+        "sensor.vizgroups_aotw_global_admins"
+    )
+    assert "aotw-global-admins" in legacy
 
 
 def test_role_member_user_ids_setter_drops_nests() -> None:
