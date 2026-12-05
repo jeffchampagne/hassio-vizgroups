@@ -306,6 +306,7 @@ class VizGroupsPanel extends LitElement {
     _bindShowRoles: { state: true },
     _bindRoleAckPrompt: { state: true },
     _changeKindPrompt: { state: true },
+    _advancedGroupOpen: { state: true },
     _siteSyncDraft: { state: true },
     _siteSyncSection: { state: true },
     _matchDraft: { state: true },
@@ -1188,6 +1189,7 @@ class VizGroupsPanel extends LitElement {
     this._bindShowRoles = this._readBindShowRoles();
     this._bindRoleAckPrompt = null;
     this._changeKindPrompt = null;
+    this._advancedGroupOpen = false;
     this._siteSyncDraft = null;
     this._siteSyncSection = "setup";
     this._matchDraft = { local_user_id: "", remote_site_id: "", remote_user_id: "", label: "" };
@@ -2567,6 +2569,15 @@ class VizGroupsPanel extends LitElement {
       this._error = "Group ID is required";
       return;
     }
+    // Access → Role hard guard (UI + backend). Use selected id when renaming.
+    if (kind === GROUP_KIND_ROLE) {
+      const checkId = this._selectedGroupId || groupId;
+      const used = this._bindingsUsingGroup(checkId);
+      if (used.length) {
+        this._error = this._accessToRoleBlockMessage(used);
+        return;
+      }
+    }
     // Let any in-flight membership autosave finish (or be superseded by this write).
     this._memberSaveSeq += 1;
     if (this._memberSavePromise) {
@@ -2593,6 +2604,7 @@ class VizGroupsPanel extends LitElement {
     this._draft = null;
     this._selectedGroupId = null;
     this._iconPickerOpen = false;
+    this._advancedGroupOpen = false;
   }
 
   async _classifyGroup(groupId, kind) {
@@ -2600,6 +2612,12 @@ class VizGroupsPanel extends LitElement {
     if (!group) return;
     const resolved = this._normalizeKind(kind);
     if (!resolved) return;
+    if (resolved === GROUP_KIND_ROLE) {
+      const used = this._bindingsUsingGroup(groupId);
+      if (used.length) {
+        throw new Error(this._accessToRoleBlockMessage(used));
+      }
+    }
     let members = this._membersFromGroup(group);
     if (resolved === GROUP_KIND_ROLE) {
       members = members.filter((m) => m.type === "user");
@@ -2620,17 +2638,83 @@ class VizGroupsPanel extends LitElement {
     const pending = Object.entries(choices).filter(
       ([, kind]) => kind === GROUP_KIND_ROLE || kind === GROUP_KIND_PERMISSION
     );
-    for (const [groupId, kind] of pending) {
-      await this._classifyGroup(groupId, kind);
+    try {
+      for (const [groupId, kind] of pending) {
+        await this._classifyGroup(groupId, kind);
+      }
+      this._migrationChoices = {};
+    } catch (err) {
+      this._error = err?.message || String(err);
     }
-    this._migrationChoices = {};
   }
 
   _setMigrationChoice(groupId, kind) {
+    if (
+      kind === GROUP_KIND_ROLE
+      && this._bindingsUsingGroup(groupId).length > 0
+    ) {
+      this._error = this._accessToRoleBlockMessage(this._bindingsUsingGroup(groupId));
+      return;
+    }
     this._migrationChoices = {
       ...(this._migrationChoices || {}),
       [groupId]: kind,
     };
+  }
+
+  _bindingsUsingGroup(groupId) {
+    const gid = this._normId(groupId);
+    if (!gid) return [];
+    return (this._bindings || []).filter((b) => {
+      const include = b.expression?.include || [];
+      const exclude = b.expression?.exclude || [];
+      return include.includes(gid) || exclude.includes(gid);
+    });
+  }
+
+  _bindingDisplayLabel(binding) {
+    return this._displayLabel(
+      binding?.label || binding?.breadcrumb || binding?.dashboard_url_path || binding?.id || "Untitled"
+    );
+  }
+
+  _accessToRoleBlockMessage(bindings) {
+    const rows = bindings || [];
+    const count = rows.length;
+    if (!count) {
+      return "Remove this group from Manage visibility first, then try again.";
+    }
+    const labels = rows.map((b) => this._bindingDisplayLabel(b));
+    if (count === 1) {
+      return `Remove this group from Manage visibility first: ${labels[0]}.`;
+    }
+    if (count <= 5) {
+      return `Remove this group from Manage visibility first (${count} places): ${labels.join(", ")}.`;
+    }
+    return (
+      `Remove this group from Manage visibility first (${count} places). `
+      + "Clear those visibility settings, then try again."
+    );
+  }
+
+  _roleParentsNesting(groupId) {
+    const gid = this._normId(groupId);
+    if (!gid) return [];
+    return (this._groups || []).filter((g) => {
+      if (this._normId(g.id) === gid) return false;
+      if (this._normalizeKind(g.kind) !== GROUP_KIND_ROLE) return false;
+      return this._membersFromGroup(g).some(
+        (m) => m.type === "group" && this._normId(m.id) === gid
+      );
+    });
+  }
+
+  _openChangeType() {
+    this._advancedGroupOpen = true;
+    this.updateComplete.then(() => {
+      const el = this.renderRoot?.querySelector?.("#hg-change-type");
+      if (el && typeof el.focus === "function") el.focus();
+    });
   }
 
   async _changeDraftKind(nextKind) {
@@ -2639,28 +2723,27 @@ class VizGroupsPanel extends LitElement {
     const current = this._normalizeKind(this._draft.kind);
     if (!next || next === current) return;
 
+    // Access → Role: hard block while used in any visibility binding.
     if (next === GROUP_KIND_ROLE) {
+      const gid = this._selectedGroupId || this._draft.group_id;
+      const used = this._bindingsUsingGroup(gid);
+      if (used.length) {
+        this._error = this._accessToRoleBlockMessage(used);
+        // Force re-render so the select stays on the current kind.
+        this._draft = { ...this._draft };
+        return;
+      }
       const nested = (this._draft.members || []).filter((m) => m.type === "group");
-      const usedInBinding =
-        !!this._selectedGroupId
-        && this._bindings.some((b) => {
-          const include = b.expression?.include || [];
-          const exclude = b.expression?.exclude || [];
-          return (
-            include.includes(this._selectedGroupId)
-            || exclude.includes(this._selectedGroupId)
-          );
-        });
-      let message =
-        "Changing to a Role removes nested groups. Roles only include people.";
-      if (usedInBinding) {
-        message +=
-          " This group is used in Manage visibility — prefer an Access group for that.";
+      if (nested.length) {
+        const ok = confirm(
+          "Changing to a Role removes nested groups. Roles only include people. Continue?"
+        );
+        if (!ok) {
+          this._draft = { ...this._draft };
+          return;
+        }
       }
-      if (nested.length || usedInBinding) {
-        const ok = confirm(message + " Continue?");
-        if (!ok) return;
-      }
+      this._error = "";
       this._draft = {
         ...this._draft,
         kind: next,
@@ -2674,6 +2757,22 @@ class VizGroupsPanel extends LitElement {
       return;
     }
 
+    // Role → Access: warn when nested under other Roles (those nests will clear).
+    const gid = this._selectedGroupId || this._draft.group_id;
+    const roleParents = this._roleParentsNesting(gid);
+    if (roleParents.length) {
+      const names = roleParents.map((g) => g.name || g.id).join(", ");
+      const ok = confirm(
+        `This group is nested under Role${roleParents.length === 1 ? "" : "s"}: ${names}. `
+        + "Those nests will be removed because Roles only include people. Continue?"
+      );
+      if (!ok) {
+        this._draft = { ...this._draft };
+        return;
+      }
+    }
+
+    this._error = "";
     this._draft = {
       ...this._draft,
       kind: next,
@@ -3183,6 +3282,7 @@ class VizGroupsPanel extends LitElement {
                 <label>
                   <input type="radio" name=${`mig-${g.id}`}
                     .checked=${choice === GROUP_KIND_ROLE}
+                    ?disabled=${this._bindingsUsingGroup(g.id).length > 0}
                     @change=${() => this._setMigrationChoice(g.id, GROUP_KIND_ROLE)} />
                   Role
                 </label>
@@ -3199,6 +3299,11 @@ class VizGroupsPanel extends LitElement {
                   Skip
                 </label>
               </div>
+              ${this._bindingsUsingGroup(g.id).length
+                ? html`<div class="hint" style="margin-top:6px">
+                    Used in Manage visibility — choose Access, or remove it from visibility first to use Role.
+                  </div>`
+                : nothing}
             </div>
           `;
         })}
@@ -3606,6 +3711,8 @@ class VizGroupsPanel extends LitElement {
             ${selected?.sync_diverged
               ? html`<span class="pill diverged">Doesn’t match hub</span>`
               : nothing}
+            <button type="button" class="btn btn-ghost btn-sm"
+              @click=${() => this._openChangeType()}>Change type</button>
           </div>
           <div class="field"><label>Name</label>
             <input .value=${d.name} @input=${this._onNameInput} />
@@ -3615,8 +3722,9 @@ class VizGroupsPanel extends LitElement {
               @input=${(e) => (this._draft = { ...d, description: e.target.value })}></textarea>
           </div>
           ${this._renderIconPicker()}
-          <details class="exclude-block">
-            <summary>Advanced</summary>
+          <details class="advanced" ?open=${this._advancedGroupOpen}
+            @toggle=${(e) => { this._advancedGroupOpen = e.target.open; }}>
+            <summary>Advanced · Change type</summary>
             <div class="field" style="margin-top:10px"><label>Group ID</label>
               <input
                 .value=${d.group_id}
@@ -3625,17 +3733,20 @@ class VizGroupsPanel extends LitElement {
               />
             </div>
             <div class="field"><label>Change type</label>
-              <select .value=${kind}
+              <select id="hg-change-type" .value=${kind}
                 @change=${(e) => this._changeDraftKind(e.target.value)}>
                 <option value=${GROUP_KIND_ROLE}>Role</option>
                 <option value=${GROUP_KIND_PERMISSION}>Access group</option>
               </select>
-              <span class="hint">Changing type can remove nested members or affect visibility.</span>
+              <span class="hint">
+                Access → Role only works after this group is removed from all Manage visibility settings.
+                Role → Access is allowed; nests under other Roles are cleared.
+              </span>
             </div>
           </details>
           <div class="toolbar">
             <button class="btn btn-primary" ?disabled=${this._busy} @click=${this._saveGroup}>Save</button>
-            <button class="btn btn-ghost" @click=${() => { this._view = "groups"; this._draft = null; this._iconPickerOpen = false; this._expandedNested = {}; }}>Cancel</button>
+            <button class="btn btn-ghost" @click=${() => { this._view = "groups"; this._draft = null; this._iconPickerOpen = false; this._advancedGroupOpen = false; this._expandedNested = {}; }}>Cancel</button>
             ${editing
               ? html`<span class="spacer"></span>
                   <button class="btn btn-danger" ?disabled=${this._busy} @click=${this._deleteGroup}>Delete</button>`
@@ -4694,11 +4805,12 @@ class VizGroupsPanel extends LitElement {
           </div>
           <div class="field">
             <label>Transport</label>
-            <select .value=${d.transport}
+            <select .value=${d.transport || "tailscale"}
               @change=${(e) => (this._siteSyncDraft = { ...d, transport: e.target.value })}>
               <option value="tailscale">Tailscale / direct HTTP (primary)</option>
               <option value="drive">Shared folder / Drive scaffold</option>
             </select>
+            <span class="hint">Only settings for the selected transport are shown below.</span>
           </div>
           <div class="toggle-row">
             <input id="hg-ss-provision" type="checkbox" .checked=${!!d.auto_provision}
@@ -4706,52 +4818,57 @@ class VizGroupsPanel extends LitElement {
             <label for="hg-ss-provision">Auto-provision missing users (keep off — prefer OIDC first login)</label>
           </div>
         </div>
-        <h2 class="section-title">Peer sites</h2>
-        <p class="hint">Use stable site ids and peer base URLs (placeholders like site-b.example.com). Store a long-lived access token per peer on this instance only.</p>
-        ${(d.peers || []).map((p, idx) => html`
-          <div class="peer-card">
-            <div class="site-form">
-              <div class="row-2">
-                <div class="field"><label>Site id</label>
-                  <input placeholder="site-b" .value=${p.site_id}
-                    @input=${(e) => this._updatePeer(idx, { site_id: e.target.value })} />
+        ${(d.transport || "tailscale") === "drive"
+          ? html`
+              <h2 class="section-title">Drive folder</h2>
+              <p class="hint">No cloud secrets in Viz Groups. Point a local folder that your Drive/rclone tool mirrors.</p>
+              <div class="field">
+                <label>Local folder path</label>
+                <input placeholder="vizgroups-sync"
+                  .value=${(d.drive && d.drive.folder_path) || ""}
+                  @input=${(e) => (this._siteSyncDraft = {
+                    ...d,
+                    drive: { ...(d.drive || {}), folder_path: e.target.value, enabled: !!e.target.value },
+                  })} />
+              </div>
+            `
+          : html`
+              <h2 class="section-title">Peer sites</h2>
+              <p class="hint">Use stable site ids and peer base URLs (placeholders like site-b.example.com). Store a long-lived access token per peer on this instance only.</p>
+              ${(d.peers || []).map((p, idx) => html`
+                <div class="peer-card">
+                  <div class="site-form">
+                    <div class="row-2">
+                      <div class="field"><label>Site id</label>
+                        <input placeholder="site-b" .value=${p.site_id}
+                          @input=${(e) => this._updatePeer(idx, { site_id: e.target.value })} />
+                      </div>
+                      <div class="field"><label>Label</label>
+                        <input placeholder="Site B" .value=${p.label}
+                          @input=${(e) => this._updatePeer(idx, { label: e.target.value })} />
+                      </div>
+                    </div>
+                    <div class="field"><label>Base URL</label>
+                      <input placeholder="http://site-b.example.com:8123" .value=${p.base_url}
+                        @input=${(e) => this._updatePeer(idx, { base_url: e.target.value })} />
+                    </div>
+                    <div class="field"><label>Access token ${p.has_token ? "(saved — leave blank to keep)" : ""}</label>
+                      <input type="password" autocomplete="off" placeholder="HA long-lived token"
+                        .value=${p.token || ""}
+                        @input=${(e) => this._updatePeer(idx, { token: e.target.value })} />
+                    </div>
+                    ${p.last_sync ? html`<div class="hint">Last sync: ${p.last_sync}</div>` : nothing}
+                    ${p.last_error ? html`<div class="error">${p.last_error}</div>` : nothing}
+                  </div>
+                  <div class="toolbar">
+                    <button type="button" class="btn btn-danger btn-sm" @click=${() => this._removePeer(idx)}>Remove peer</button>
+                  </div>
                 </div>
-                <div class="field"><label>Label</label>
-                  <input placeholder="Site B" .value=${p.label}
-                    @input=${(e) => this._updatePeer(idx, { label: e.target.value })} />
-                </div>
+              `)}
+              <div class="toolbar">
+                <button type="button" class="btn btn-ghost" @click=${() => this._addPeerRow()}>Add peer</button>
               </div>
-              <div class="field"><label>Base URL</label>
-                <input placeholder="http://site-b.example.com:8123" .value=${p.base_url}
-                  @input=${(e) => this._updatePeer(idx, { base_url: e.target.value })} />
-              </div>
-              <div class="field"><label>Access token ${p.has_token ? "(saved — leave blank to keep)" : ""}</label>
-                <input type="password" autocomplete="off" placeholder="HA long-lived token"
-                  .value=${p.token || ""}
-                  @input=${(e) => this._updatePeer(idx, { token: e.target.value })} />
-              </div>
-              ${p.last_sync ? html`<div class="hint">Last sync: ${p.last_sync}</div>` : nothing}
-              ${p.last_error ? html`<div class="error">${p.last_error}</div>` : nothing}
-            </div>
-            <div class="toolbar">
-              <button type="button" class="btn btn-danger btn-sm" @click=${() => this._removePeer(idx)}>Remove peer</button>
-            </div>
-          </div>
-        `)}
-        <div class="toolbar">
-          <button type="button" class="btn btn-ghost" @click=${() => this._addPeerRow()}>Add peer</button>
-        </div>
-        <h2 class="section-title" style="margin-top:18px">Drive folder (optional)</h2>
-        <p class="hint">No cloud secrets in Viz Groups. Point a local folder that your Drive/rclone tool mirrors.</p>
-        <div class="field">
-          <label>Local folder path</label>
-          <input placeholder="vizgroups-sync"
-            .value=${(d.drive && d.drive.folder_path) || ""}
-            @input=${(e) => (this._siteSyncDraft = {
-              ...d,
-              drive: { ...(d.drive || {}), folder_path: e.target.value, enabled: !!e.target.value },
-            })} />
-        </div>
+            `}
         ${live.last_error ? html`<div class="error" style="margin-top:12px">${live.last_error}</div>` : nothing}
         <div class="toolbar" style="margin-top:16px">
           <button class="btn btn-primary" ?disabled=${this._busy} @click=${() => this._saveSiteSync()}>Save settings</button>
@@ -4881,30 +4998,37 @@ class VizGroupsPanel extends LitElement {
   _renderSiteSyncActions(d, live) {
     const synced = Object.entries(live.synced_roles || {});
     const enabled = !!(live.enabled);
+    const transport = d.transport || live.transport || "tailscale";
+    const drivePath = (d.drive && d.drive.folder_path) || "";
     return html`
       <div class="panel" style="padding:18px;margin-bottom:16px">
         <h2 class="section-title">Pull / export</h2>
         ${!enabled
           ? html`<p class="hint">Enable cross-site Role sync in Setup first.</p>`
-          : html`<p class="hint">
-              ${this._siteSyncIsHub
-                ? "This site is the hub. Peers pull Role membership from here over Tailscale HTTP."
-                : `Pull Role membership from hub ${live.hub_site_id || "(unset)"}.`}
-            </p>`}
+          : transport === "drive"
+            ? html`<p class="hint">Transport is Drive folder. Import/export Role sync via the local mirrored path.</p>`
+            : html`<p class="hint">
+                ${this._siteSyncIsHub
+                  ? "This site is the hub. Peers pull Role membership from here over Tailscale HTTP."
+                  : `Pull Role membership from hub ${live.hub_site_id || "(unset)"}.`}
+              </p>`}
         <div class="toolbar">
-          ${this._siteSyncIsHub
-            ? html`<button class="btn btn-ghost" ?disabled=${this._busy || !enabled}
-                @click=${async () => {
-                  const doc = await this._call("site_sync_export", {});
-                  console.info("Viz Groups hub export", doc);
-                  this._setClipStatus("Hub export ready (see browser console)");
-                }}>Preview hub export</button>`
-            : html`<button class="btn btn-primary" ?disabled=${this._busy || !enabled}
-                @click=${() => this._pullFromHub()}>Sync now from hub</button>`}
-          <button class="btn btn-ghost" ?disabled=${this._busy || !(d.drive && d.drive.folder_path)}
-            @click=${() => this._driveExport()}>Write Drive folder export</button>
-          <button class="btn btn-ghost" ?disabled=${this._busy || !enabled || !(d.drive && d.drive.folder_path)}
-            @click=${() => this._driveImport()}>Import from Drive folder</button>
+          ${transport === "drive"
+            ? html`
+                <button class="btn btn-ghost" ?disabled=${this._busy || !drivePath}
+                  @click=${() => this._driveExport()}>Write Drive folder export</button>
+                <button class="btn btn-ghost" ?disabled=${this._busy || !enabled || !drivePath}
+                  @click=${() => this._driveImport()}>Import from Drive folder</button>
+              `
+            : this._siteSyncIsHub
+              ? html`<button class="btn btn-ghost" ?disabled=${this._busy || !enabled}
+                  @click=${async () => {
+                    const doc = await this._call("site_sync_export", {});
+                    console.info("Viz Groups hub export", doc);
+                    this._setClipStatus("Hub export ready (see browser console)");
+                  }}>Preview hub export</button>`
+              : html`<button class="btn btn-primary" ?disabled=${this._busy || !enabled}
+                  @click=${() => this._pullFromHub()}>Sync now from hub</button>`}
         </div>
         ${live.last_pull ? html`<p class="hint" style="margin-top:10px">Last pull: ${live.last_pull}</p>` : nothing}
       </div>

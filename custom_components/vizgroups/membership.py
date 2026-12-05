@@ -132,6 +132,134 @@ def member_kind_violations(
     return []
 
 
+def _binding_expression(raw: Any) -> Mapping[str, Any]:
+    """Normalize a Binding / dict into an expression mapping."""
+    if raw is None:
+        return {}
+    if isinstance(raw, Mapping):
+        expr = raw.get("expression")
+        if isinstance(expr, Mapping):
+            return expr
+        # Already an expression-like mapping.
+        if "include" in raw or "exclude" in raw:
+            return raw
+        return {}
+    expr = getattr(raw, "expression", None)
+    if expr is None:
+        return {}
+    if hasattr(expr, "to_dict"):
+        return expr.to_dict()
+    if isinstance(expr, Mapping):
+        return expr
+    return {
+        "include": list(getattr(expr, "include", []) or []),
+        "exclude": list(getattr(expr, "exclude", []) or []),
+    }
+
+
+def binding_uses_group(binding: Any, group_id: str) -> bool:
+    """True when include or exclude lists reference ``group_id``."""
+    gid = str(group_id or "").strip()
+    if not gid:
+        return False
+    expr = _binding_expression(binding)
+    include = [str(x) for x in (expr.get("include") or []) if x]
+    exclude = [str(x) for x in (expr.get("exclude") or []) if x]
+    return gid in include or gid in exclude
+
+
+def bindings_using_group(
+    group_id: str,
+    bindings: Iterable[Any],
+) -> list[dict[str, str]]:
+    """Compact refs for every binding that includes/excludes ``group_id``.
+
+    Each item: ``id``, ``label`` (friendly when available), optional ``dashboard``.
+    """
+    gid = str(group_id or "").strip()
+    if not gid:
+        return []
+    out: list[dict[str, str]] = []
+    for raw in bindings or []:
+        if not binding_uses_group(raw, gid):
+            continue
+        if isinstance(raw, Mapping):
+            bid = str(raw.get("id") or "").strip()
+            label = str(raw.get("label") or "").strip()
+            breadcrumb = str(raw.get("breadcrumb") or "").strip()
+            dashboard = str(raw.get("dashboard_url_path") or "").strip()
+        else:
+            bid = str(getattr(raw, "id", "") or "").strip()
+            label = str(getattr(raw, "label", "") or "").strip()
+            breadcrumb = str(getattr(raw, "breadcrumb", "") or "").strip()
+            dashboard = str(getattr(raw, "dashboard_url_path", "") or "").strip()
+        display = label or breadcrumb or dashboard or bid or "Untitled"
+        ref: dict[str, str] = {"id": bid or display, "label": display}
+        if dashboard:
+            ref["dashboard"] = dashboard
+        out.append(ref)
+    return out
+
+
+def access_to_role_block_message(
+    binding_refs: Sequence[Mapping[str, Any]],
+    *,
+    max_list: int = 5,
+) -> str:
+    """Concise non-technical block when Access→Role while still bound."""
+    refs = list(binding_refs or [])
+    count = len(refs)
+    if count <= 0:
+        return "Remove this group from Manage visibility first, then try again."
+    labels = [str(r.get("label") or r.get("id") or "Untitled").strip() for r in refs]
+    labels = [x for x in labels if x]
+    if count == 1:
+        return (
+            f"Remove this group from Manage visibility first: {labels[0]}."
+        )
+    if count <= max_list:
+        listed = ", ".join(labels)
+        return (
+            f"Remove this group from Manage visibility first "
+            f"({count} places): {listed}."
+        )
+    return (
+        f"Remove this group from Manage visibility first ({count} places). "
+        "Clear those visibility settings, then try again."
+    )
+
+
+def role_parents_nesting_group(
+    group_id: str,
+    groups: Mapping[str, Any],
+) -> list[str]:
+    """Return Role (or role-like) parent ids that nest ``group_id``.
+
+    Roles are flat (users only). Nesting under a Role is invalid and must be
+    cleared when converting the nested group to Access.
+    """
+    gid = str(group_id or "").strip()
+    if not gid:
+        return []
+    parents: list[str] = []
+    for parent_id, raw in (groups or {}).items():
+        if str(parent_id) == gid:
+            continue
+        if isinstance(raw, Mapping):
+            kind = normalize_kind(raw.get("kind"))
+            members = raw.get("members") or []
+        else:
+            kind = normalize_kind(getattr(raw, "kind", None))
+            members = getattr(raw, "members", None) or []
+        # Only Role parents are illegal nests; Access parents nesting a Role is fine.
+        if kind != GROUP_KIND_ROLE:
+            continue
+        nested_ids = member_group_ids(members)
+        if gid in nested_ids:
+            parents.append(str(parent_id))
+    return parents
+
+
 def normalize_user_ids(user_ids: Iterable[str], *, normalize_duplicates: bool = True) -> list[str]:
     """Dedupe and stably sort user ids."""
     cleaned = [str(uid).strip() for uid in user_ids if uid and str(uid).strip()]
