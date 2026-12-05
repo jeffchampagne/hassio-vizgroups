@@ -35,8 +35,14 @@ EVENT_MEMBERSHIP_CHANGED = f"{DOMAIN}_membership_changed"
 
 PANEL_PATH = "vizgroups"
 PANEL_ELEMENT = "vizgroups-panel"
-PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=hyphen-oid1"
+PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=site-sync1"
 PANEL_ICON = "mdi:account-group"
+
+# Cross-site Role sync (optional / off by default).
+CONF_SITE_SYNC = "site_sync"
+DEFAULT_SITE_SYNC_ENABLED = False
+DEFAULT_SITE_SYNC_AUTO_PROVISION = False
+SITE_SYNC_HTTP_PATH = f"/api/{DOMAIN}/site_sync/export"
 
 # Group kinds (AGDLP-style). Persist as role | permission; UI labels Role / Access.
 # Missing kind = legacy untyped until the admin classifies the group.

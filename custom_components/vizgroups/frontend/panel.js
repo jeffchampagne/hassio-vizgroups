@@ -306,6 +306,12 @@ class VizGroupsPanel extends LitElement {
     _bindShowRoles: { state: true },
     _bindRoleAckPrompt: { state: true },
     _changeKindPrompt: { state: true },
+    _siteSyncDraft: { state: true },
+    _siteSyncSection: { state: true },
+    _matchDraft: { state: true },
+    _proposeResult: { state: true },
+    _proposeRemoteSite: { state: true },
+    _proposeRemoteUsersJson: { state: true },
   };
 
   static styles = css`
@@ -1063,6 +1069,71 @@ class VizGroupsPanel extends LitElement {
       font-family: var(--ha-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
       font-size: 0.9em;
     }
+    .pill.multi-site {
+      background: color-mix(in srgb, var(--hg-primary) 16%, transparent);
+      color: var(--hg-primary);
+      gap: 4px;
+    }
+    .pill.multi-site ha-icon { --mdc-icon-size: 14px; width: 14px; height: 14px; }
+    .pill.diverged {
+      background: color-mix(in srgb, var(--hg-warning) 22%, transparent);
+      color: var(--hg-warning);
+    }
+    .pill.local-only {
+      background: color-mix(in srgb, var(--hg-warning) 18%, transparent);
+      color: var(--hg-text);
+      font-size: 0.75rem;
+    }
+    .pill.oidc {
+      background: color-mix(in srgb, var(--hg-primary) 12%, transparent);
+      font-size: 0.75rem;
+    }
+    .sync-warn {
+      margin: 0 0 14px;
+      padding: 12px 14px;
+      border-radius: var(--hg-radius);
+      border: 1px solid color-mix(in srgb, var(--hg-warning) 45%, var(--hg-divider));
+      background: color-mix(in srgb, var(--hg-warning) 12%, transparent);
+      color: var(--hg-text);
+      font-size: 0.9rem;
+      line-height: 1.4;
+    }
+    .site-form {
+      display: grid;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .site-form .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 700px) {
+      .site-form .row-2 { grid-template-columns: 1fr; }
+    }
+    .peer-card {
+      border: 1px solid var(--hg-divider);
+      border-radius: var(--hg-radius);
+      padding: 12px;
+      margin-bottom: 10px;
+      background: var(--hg-card);
+    }
+    .peer-card .toolbar { margin-top: 8px; }
+    .link-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--hg-divider);
+    }
+    .link-row:last-child { border-bottom: 0; }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 8px 0 14px;
+    }
   `;
 
   constructor() {
@@ -1117,6 +1188,12 @@ class VizGroupsPanel extends LitElement {
     this._bindShowRoles = this._readBindShowRoles();
     this._bindRoleAckPrompt = null;
     this._changeKindPrompt = null;
+    this._siteSyncDraft = null;
+    this._siteSyncSection = "setup";
+    this._matchDraft = { local_user_id: "", remote_site_id: "", remote_user_id: "", label: "" };
+    this._proposeResult = null;
+    this._proposeRemoteSite = "";
+    this._proposeRemoteUsersJson = "";
   }
 
   connectedCallback() {
@@ -1161,8 +1238,12 @@ class VizGroupsPanel extends LitElement {
         type: `${DOMAIN}/${type}`,
         ...payload,
       });
-      if (result && (result.groups || result.users)) {
-        this._data = result;
+      const snap = result?.snapshot && (result.snapshot.groups || result.snapshot.users)
+        ? result.snapshot
+        : result;
+      if (snap && (snap.groups || snap.users || snap.site_sync)) {
+        this._data = snap;
+        this._siteSyncDraft = null;
         void this._enrichBindingBreadcrumbs();
       }
       return result;
@@ -1180,6 +1261,23 @@ class VizGroupsPanel extends LitElement {
 
   get _users() {
     return this._data?.users || [];
+  }
+
+  get _siteSync() {
+    return this._data?.site_sync || {
+      enabled: false,
+      local_site_id: "",
+      hub_site_id: "",
+      transport: "tailscale",
+      peers: [],
+      person_links: [],
+      synced_roles: {},
+      drive: { enabled: false, folder_path: "" },
+    };
+  }
+
+  get _siteSyncIsHub() {
+    return !!this._data?.site_sync_is_hub;
   }
 
   get _bindings() {
@@ -3035,6 +3133,8 @@ class VizGroupsPanel extends LitElement {
             @click=${() => { this._view = "bindings"; }}>Manage visibility</button>
           <button class="nav-btn ${this._view === "automations" ? "active" : ""}"
             @click=${() => { this._view = "automations"; }}>Conditionals</button>
+          <button class="nav-btn ${this._view === "sitesync" ? "active" : ""}"
+            @click=${() => { this._view = "sitesync"; this._ensureSiteSyncDraft(); }}>Cross-site</button>
         </nav>
         <main>
           ${this._error ? html`<div class="error">${this._error}</div>` : nothing}
@@ -3042,6 +3142,7 @@ class VizGroupsPanel extends LitElement {
           ${this._view === "editor" ? this._renderEditor() : nothing}
           ${this._view === "bindings" ? this._renderBindings() : nothing}
           ${this._view === "automations" ? this._renderAutomations() : nothing}
+          ${this._view === "sitesync" ? this._renderSiteSync() : nothing}
         </main>
       </div>
       ${this._renderOverlapPrompt()}
@@ -3176,6 +3277,16 @@ class VizGroupsPanel extends LitElement {
                           <div>
                             <strong>${g.name}</strong>
                             ${g.description ? html`<div style="color:var(--muted);font-size:0.85rem">${g.description}</div>` : nothing}
+                            <div class="chip-row" style="margin-top:6px">
+                              ${g.multi_site
+                                ? html`<span class="pill multi-site" title="Synced Role across sites">
+                                    ${this._renderHaIcon("mdi:earth")} Multi-site
+                                  </span>`
+                                : nothing}
+                              ${g.sync_diverged
+                                ? html`<span class="pill diverged" title="Doesn’t match hub">Doesn’t match hub</span>`
+                                : nothing}
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -3362,14 +3473,24 @@ class VizGroupsPanel extends LitElement {
     }
     const u = this._users.find((x) => x.id === member.id);
     const exception = draftKind === GROUP_KIND_PERMISSION;
+    const localOnly = !!(member.local_only
+      || (this._selectedGroup?.sync_local_only_user_ids || []).includes(member.id));
     return html`<li>
       <div class="avatar">${this._initials(u?.name || member.id)}</div>
       <div class="member-meta">
         <strong>${u?.name || member.id}</strong>
         <span>${member.id}</span>
-        ${exception
-          ? html`<span class="pill user-exception" style="margin-top:4px">Individual user</span>`
-          : nothing}
+        <div class="chip-row" style="margin-top:4px">
+          ${exception
+            ? html`<span class="pill user-exception">Individual user</span>`
+            : nothing}
+          ${localOnly
+            ? html`<span class="pill local-only" title="Present on this site only">Local-only</span>`
+            : nothing}
+          ${u?.is_oidc || member.is_oidc
+            ? html`<span class="pill oidc">OIDC</span>`
+            : nothing}
+        </div>
       </div>
       <div class="row-actions">
         <button type="button" class="btn btn-danger btn-x has-tip"
@@ -3457,15 +3578,35 @@ class VizGroupsPanel extends LitElement {
     const accessNestOptions = availableGroups.filter(
       (g) => this._normalizeKind(g.kind) === GROUP_KIND_PERMISSION
     );
+    const selected = this._selectedGroup;
+    const multiSite = !!(selected && selected.multi_site && isRole);
+    const hubNudge = selected?.sync_hub_nudge
+      || (multiSite && !this._siteSyncIsHub
+        ? `This Role syncs across sites. Local edits are allowed here, but for changes everywhere edit on ${this._siteSync.hub_site_id || "the hub site"}.`
+        : "");
     return html`
       <div class="hero">
         <h1>${editing ? "Edit group" : "New group"}</h1>
-        <p>${this._kindLabel(kind)}${d.name ? ` · ${d.name}` : ""}</p>
+        <p>${this._kindLabel(kind)}${d.name ? ` · ${d.name}` : ""}
+          ${multiSite ? html` · ${this._renderHaIcon("mdi:earth")} Multi-site` : nothing}
+        </p>
       </div>
+      ${hubNudge ? html`<div class="sync-warn">${hubNudge}</div>` : nothing}
+      ${selected?.sync_diverged
+        ? html`<div class="sync-warn">This Role doesn’t match the hub. Local-only members are marked beside users.</div>`
+        : nothing}
       <div class="layout-3">
         <div class="panel" style="padding:18px">
           <h2 class="section-title">Details</h2>
-          <div style="margin-bottom:12px">${this._renderKindChip(kind)}</div>
+          <div style="margin-bottom:12px" class="chip-row">
+            ${this._renderKindChip(kind)}
+            ${multiSite
+              ? html`<span class="pill multi-site">${this._renderHaIcon("mdi:earth")} Multi-site</span>`
+              : nothing}
+            ${selected?.sync_diverged
+              ? html`<span class="pill diverged">Doesn’t match hub</span>`
+              : nothing}
+          </div>
           <div class="field"><label>Name</label>
             <input .value=${d.name} @input=${this._onNameInput} />
           </div>
@@ -4331,6 +4472,467 @@ class VizGroupsPanel extends LitElement {
       </div>
     `;
   }
+
+  _ensureSiteSyncDraft() {
+    if (this._siteSyncDraft) return;
+    const s = this._siteSync;
+    this._siteSyncDraft = {
+      enabled: !!s.enabled,
+      local_site_id: s.local_site_id || "",
+      hub_site_id: s.hub_site_id || "",
+      transport: s.transport || "tailscale",
+      auto_provision: !!s.auto_provision,
+      peers: (s.peers || []).map((p) => ({
+        site_id: p.site_id || "",
+        label: p.label || "",
+        base_url: p.base_url || "",
+        token: "",
+        has_token: !!p.has_token,
+        last_sync: p.last_sync || null,
+        last_error: p.last_error || null,
+      })),
+      drive: {
+        enabled: !!(s.drive && s.drive.enabled),
+        folder_path: (s.drive && s.drive.folder_path) || "",
+      },
+    };
+  }
+
+  _siteSyncPeerOptions() {
+    const d = this._siteSyncDraft || this._siteSync;
+    const ids = new Set();
+    const out = [];
+    const local = (d.local_site_id || "").trim();
+    if (local) {
+      ids.add(local);
+      out.push({ site_id: local, label: `${local} (this site)` });
+    }
+    for (const p of d.peers || []) {
+      const sid = (p.site_id || "").trim();
+      if (!sid || ids.has(sid)) continue;
+      ids.add(sid);
+      out.push({ site_id: sid, label: p.label || sid });
+    }
+    return out;
+  }
+
+  async _saveSiteSync() {
+    this._ensureSiteSyncDraft();
+    const d = this._siteSyncDraft;
+    await this._call("site_sync_save", {
+      enabled: !!d.enabled,
+      local_site_id: (d.local_site_id || "").trim(),
+      hub_site_id: (d.hub_site_id || "").trim(),
+      transport: d.transport || "tailscale",
+      auto_provision: !!d.auto_provision,
+      peers: (d.peers || []).map((p) => ({
+        site_id: (p.site_id || "").trim(),
+        label: (p.label || p.site_id || "").trim(),
+        base_url: (p.base_url || "").trim(),
+        token: (p.token || "").trim(),
+      })),
+      drive: {
+        enabled: !!(d.drive && d.drive.enabled),
+        folder_path: (d.drive && d.drive.folder_path) || "",
+      },
+    });
+    this._setClipStatus("Cross-site settings saved");
+  }
+
+  _addPeerRow() {
+    this._ensureSiteSyncDraft();
+    const peers = [...(this._siteSyncDraft.peers || [])];
+    peers.push({
+      site_id: "",
+      label: "",
+      base_url: "http://site-b.example.com:8123",
+      token: "",
+      has_token: false,
+    });
+    this._siteSyncDraft = { ...this._siteSyncDraft, peers };
+  }
+
+  _updatePeer(idx, patch) {
+    this._ensureSiteSyncDraft();
+    const peers = (this._siteSyncDraft.peers || []).map((p, i) =>
+      i === idx ? { ...p, ...patch } : p
+    );
+    this._siteSyncDraft = { ...this._siteSyncDraft, peers };
+  }
+
+  _removePeer(idx) {
+    this._ensureSiteSyncDraft();
+    const peers = (this._siteSyncDraft.peers || []).filter((_, i) => i !== idx);
+    this._siteSyncDraft = { ...this._siteSyncDraft, peers };
+  }
+
+  async _pullFromHub() {
+    await this._call("site_sync_pull", { dry_run: false });
+    this._setClipStatus("Pulled Role membership from hub");
+  }
+
+  async _driveExport() {
+    await this._call("site_sync_drive_export", {});
+    this._setClipStatus("Wrote Drive-scaffold export");
+  }
+
+  async _driveImport() {
+    await this._call("site_sync_drive_import", { dry_run: false });
+    this._setClipStatus("Imported Role sync from Drive folder");
+  }
+
+  async _runMatch() {
+    const m = this._matchDraft || {};
+    if (!m.local_user_id || !m.remote_site_id || !m.remote_user_id) {
+      this._error = "Pick a local user, remote site, and remote user id to match.";
+      return;
+    }
+    await this._call("site_sync_match", {
+      local_user_id: m.local_user_id,
+      remote_site_id: m.remote_site_id,
+      remote_user_id: m.remote_user_id,
+      label: m.label || "",
+    });
+    this._matchDraft = { local_user_id: "", remote_site_id: m.remote_site_id, remote_user_id: "", label: "" };
+    this._setClipStatus("Users matched across sites");
+  }
+
+  async _unmatchLink(personLinkId, siteId) {
+    const label = siteId ? `Remove ${siteId} from this link?` : "Dissolve this person link?";
+    if (!confirm(label)) return;
+    await this._call("site_sync_unmatch", {
+      person_link_id: personLinkId,
+      ...(siteId ? { site_id: siteId } : {}),
+    });
+  }
+
+  async _runPropose() {
+    let remoteUsers = [];
+    const raw = (this._proposeRemoteUsersJson || "").trim();
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        remoteUsers = Array.isArray(parsed) ? parsed : (parsed.users || []);
+      } catch {
+        this._error = "Remote users JSON is invalid. Use a list of {id,name,username,oidc_sub}.";
+        return;
+      }
+    }
+    const remoteSite = (this._proposeRemoteSite || "").trim();
+    if (!remoteSite) {
+      this._error = "Choose a remote site for auto-match.";
+      return;
+    }
+    const result = await this._call("site_sync_propose", {
+      remote_site_id: remoteSite,
+      remote_users: remoteUsers,
+    });
+    this._proposeResult = result;
+  }
+
+  async _acceptProposal(proposal) {
+    await this._call("site_sync_accept_proposal", { proposal });
+    this._setClipStatus("Accepted match proposal");
+  }
+
+  _renderSiteSync() {
+    this._ensureSiteSyncDraft();
+    const d = this._siteSyncDraft;
+    const live = this._siteSync;
+    const section = this._siteSyncSection || "setup";
+    const peerOpts = this._siteSyncPeerOptions();
+    return html`
+      <div class="hero">
+        <h1>Cross-site Role sync</h1>
+        <p>Optional. Sync Role membership across Home Assistant sites. Access groups and visibility stay local.</p>
+      </div>
+      <div class="filter-tabs" role="tablist" aria-label="Cross-site sections">
+        <button type="button" class="${section === "setup" ? "active" : ""}"
+          @click=${() => (this._siteSyncSection = "setup")}>Setup</button>
+        <button type="button" class="${section === "links" ? "active" : ""}"
+          @click=${() => (this._siteSyncSection = "links")}>People links</button>
+        <button type="button" class="${section === "sync" ? "active" : ""}"
+          @click=${() => (this._siteSyncSection = "sync")}>Sync</button>
+      </div>
+      ${section === "setup" ? this._renderSiteSyncSetup(d, live, peerOpts) : nothing}
+      ${section === "links" ? this._renderSiteSyncLinks(live, peerOpts) : nothing}
+      ${section === "sync" ? this._renderSiteSyncActions(d, live) : nothing}
+    `;
+  }
+
+  _renderSiteSyncSetup(d, live, peerOpts) {
+    return html`
+      <div class="panel" style="padding:18px;margin-bottom:16px">
+        <div class="toggle-row">
+          <input id="hg-ss-enabled" type="checkbox" .checked=${!!d.enabled}
+            @change=${(e) => (this._siteSyncDraft = { ...d, enabled: e.target.checked })} />
+          <label for="hg-ss-enabled"><strong>Enable cross-site Role sync</strong> (off by default)</label>
+        </div>
+        <p class="hint">When enabled, Role groups can sync. Access groups and dashboard bindings never sync.</p>
+        <div class="site-form">
+          <div class="row-2">
+            <div class="field">
+              <label>This site id</label>
+              <input placeholder="site-a"
+                .value=${d.local_site_id}
+                @input=${(e) => (this._siteSyncDraft = { ...d, local_site_id: e.target.value })} />
+            </div>
+            <div class="field">
+              <label>Hub site</label>
+              <select .value=${d.hub_site_id}
+                @change=${(e) => (this._siteSyncDraft = { ...d, hub_site_id: e.target.value })}>
+                <option value="">Select hub…</option>
+                ${peerOpts.map((p) => html`
+                  <option value=${p.site_id} ?selected=${p.site_id === d.hub_site_id}>${p.label}</option>
+                `)}
+                ${(d.local_site_id || "").trim() && !peerOpts.some((p) => p.site_id === d.local_site_id)
+                  ? html`<option value=${d.local_site_id}>${d.local_site_id} (this site)</option>`
+                  : nothing}
+              </select>
+              <span class="hint">Hub owns Role membership. Peers pull from the hub.</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>Transport</label>
+            <select .value=${d.transport}
+              @change=${(e) => (this._siteSyncDraft = { ...d, transport: e.target.value })}>
+              <option value="tailscale">Tailscale / direct HTTP (primary)</option>
+              <option value="drive">Shared folder / Drive scaffold</option>
+            </select>
+          </div>
+          <div class="toggle-row">
+            <input id="hg-ss-provision" type="checkbox" .checked=${!!d.auto_provision}
+              @change=${(e) => (this._siteSyncDraft = { ...d, auto_provision: e.target.checked })} />
+            <label for="hg-ss-provision">Auto-provision missing users (keep off — prefer OIDC first login)</label>
+          </div>
+        </div>
+        <h2 class="section-title">Peer sites</h2>
+        <p class="hint">Use stable site ids and peer base URLs (placeholders like site-b.example.com). Store a long-lived access token per peer on this instance only.</p>
+        ${(d.peers || []).map((p, idx) => html`
+          <div class="peer-card">
+            <div class="site-form">
+              <div class="row-2">
+                <div class="field"><label>Site id</label>
+                  <input placeholder="site-b" .value=${p.site_id}
+                    @input=${(e) => this._updatePeer(idx, { site_id: e.target.value })} />
+                </div>
+                <div class="field"><label>Label</label>
+                  <input placeholder="Site B" .value=${p.label}
+                    @input=${(e) => this._updatePeer(idx, { label: e.target.value })} />
+                </div>
+              </div>
+              <div class="field"><label>Base URL</label>
+                <input placeholder="http://site-b.example.com:8123" .value=${p.base_url}
+                  @input=${(e) => this._updatePeer(idx, { base_url: e.target.value })} />
+              </div>
+              <div class="field"><label>Access token ${p.has_token ? "(saved — leave blank to keep)" : ""}</label>
+                <input type="password" autocomplete="off" placeholder="HA long-lived token"
+                  .value=${p.token || ""}
+                  @input=${(e) => this._updatePeer(idx, { token: e.target.value })} />
+              </div>
+              ${p.last_sync ? html`<div class="hint">Last sync: ${p.last_sync}</div>` : nothing}
+              ${p.last_error ? html`<div class="error">${p.last_error}</div>` : nothing}
+            </div>
+            <div class="toolbar">
+              <button type="button" class="btn btn-danger btn-sm" @click=${() => this._removePeer(idx)}>Remove peer</button>
+            </div>
+          </div>
+        `)}
+        <div class="toolbar">
+          <button type="button" class="btn btn-ghost" @click=${() => this._addPeerRow()}>Add peer</button>
+        </div>
+        <h2 class="section-title" style="margin-top:18px">Drive folder (optional)</h2>
+        <p class="hint">No cloud secrets in Viz Groups. Point a local folder that your Drive/rclone tool mirrors.</p>
+        <div class="field">
+          <label>Local folder path</label>
+          <input placeholder="vizgroups-sync"
+            .value=${(d.drive && d.drive.folder_path) || ""}
+            @input=${(e) => (this._siteSyncDraft = {
+              ...d,
+              drive: { ...(d.drive || {}), folder_path: e.target.value, enabled: !!e.target.value },
+            })} />
+        </div>
+        ${live.last_error ? html`<div class="error" style="margin-top:12px">${live.last_error}</div>` : nothing}
+        <div class="toolbar" style="margin-top:16px">
+          <button class="btn btn-primary" ?disabled=${this._busy} @click=${() => this._saveSiteSync()}>Save settings</button>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderSiteSyncLinks(live, peerOpts) {
+    const links = live.person_links || [];
+    const m = this._matchDraft || {};
+    const proposals = this._proposeResult?.proposals || [];
+    const suggestions = this._proposeResult?.suggestions || [];
+    const ambiguous = this._proposeResult?.ambiguous || [];
+    return html`
+      <div class="panel" style="padding:18px;margin-bottom:16px">
+        <h2 class="section-title">Manual match</h2>
+        <p class="hint">Required fallback when OIDC hashed sub isn’t available. Match or unmatch anytime.</p>
+        <div class="site-form">
+          <div class="row-2">
+            <div class="field"><label>Local user</label>
+              <select .value=${m.local_user_id}
+                @change=${(e) => (this._matchDraft = { ...m, local_user_id: e.target.value })}>
+                <option value="">Select…</option>
+                ${this._users.map((u) => html`
+                  <option value=${u.id}>${u.name}${u.is_oidc ? " (OIDC)" : ""}${u.username ? ` · ${u.username}` : ""}</option>
+                `)}
+              </select>
+            </div>
+            <div class="field"><label>Remote site</label>
+              <select .value=${m.remote_site_id}
+                @change=${(e) => (this._matchDraft = { ...m, remote_site_id: e.target.value })}>
+                <option value="">Select…</option>
+                ${peerOpts.filter((p) => p.site_id !== live.local_site_id).map((p) => html`
+                  <option value=${p.site_id}>${p.label}</option>
+                `)}
+              </select>
+            </div>
+          </div>
+          <div class="row-2">
+            <div class="field"><label>Remote user id</label>
+              <input placeholder="user id on that site" .value=${m.remote_user_id || ""}
+                @input=${(e) => (this._matchDraft = { ...m, remote_user_id: e.target.value })} />
+            </div>
+            <div class="field"><label>Label (optional)</label>
+              <input placeholder="Alex Teacher" .value=${m.label || ""}
+                @input=${(e) => (this._matchDraft = { ...m, label: e.target.value })} />
+            </div>
+          </div>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-primary" ?disabled=${this._busy} @click=${() => this._runMatch()}>Match users</button>
+        </div>
+      </div>
+
+      <div class="panel" style="padding:18px;margin-bottom:16px">
+        <h2 class="section-title">Auto-match review</h2>
+        <p class="hint">Primary key: hashed OIDC sub (same issuer). Username/email when unique. Display names are suggestions only.</p>
+        <div class="site-form">
+          <div class="field"><label>Remote site</label>
+            <select .value=${this._proposeRemoteSite}
+              @change=${(e) => (this._proposeRemoteSite = e.target.value)}>
+              <option value="">Select…</option>
+              ${peerOpts.filter((p) => p.site_id !== live.local_site_id).map((p) => html`
+                <option value=${p.site_id}>${p.label}</option>
+              `)}
+            </select>
+          </div>
+          <div class="field"><label>Remote users JSON (optional paste from peer export)</label>
+            <textarea rows="4" placeholder='[{"id":"…","name":"Alex","oidc_sub":"…","username":"alex"}]'
+              .value=${this._proposeRemoteUsersJson}
+              @input=${(e) => (this._proposeRemoteUsersJson = e.target.value)}></textarea>
+          </div>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-ghost" ?disabled=${this._busy} @click=${() => this._runPropose()}>Scan matches</button>
+        </div>
+        ${proposals.length
+          ? html`<h3 class="section-title" style="margin-top:14px">Proposed (auto)</h3>
+              ${proposals.map((p) => html`
+                <div class="link-row">
+                  <span>${p.label || p.local_user_id} → ${p.remote_user_id}</span>
+                  <span class="pill">${p.match_key}</span>
+                  <button class="btn btn-primary btn-sm" ?disabled=${this._busy}
+                    @click=${() => this._acceptProposal(p)}>Accept</button>
+                </div>
+              `)}`
+          : nothing}
+        ${suggestions.length
+          ? html`<h3 class="section-title" style="margin-top:14px">Suggested — confirm</h3>
+              ${suggestions.map((s) => html`
+                <div class="link-row">
+                  <span>${s.label || s.local_user_id}</span>
+                  <span class="hint">${s.note || "Confirm manually"}</span>
+                  <span class="pill">${(s.remote_user_ids || []).join(", ")}</span>
+                </div>
+              `)}`
+          : nothing}
+        ${ambiguous.length
+          ? html`<h3 class="section-title" style="margin-top:14px">Ambiguous</h3>
+              <p class="hint">Use manual match for these.</p>`
+          : nothing}
+      </div>
+
+      <div class="panel" style="padding:18px">
+        <h2 class="section-title">Link directory</h2>
+        ${links.length === 0
+          ? html`<p class="hint">No cross-site person links yet.</p>`
+          : links.map((link) => html`
+              <div class="link-row">
+                <strong>${link.label || link.person_link_id}</strong>
+                ${Object.entries(link.sites || {}).map(([siteId, entry]) => html`
+                  <span class="pill">${siteId}: ${(entry && entry.user_id) || "?"}
+                    <span class="hint"> · ${(entry && entry.match) || "manual"}</span>
+                  </span>
+                  <button type="button" class="btn btn-ghost btn-sm"
+                    @click=${() => this._unmatchLink(link.person_link_id, siteId)}>Unmatch ${siteId}</button>
+                `)}
+                <button type="button" class="btn btn-danger btn-sm"
+                  @click=${() => this._unmatchLink(link.person_link_id, null)}>Dissolve</button>
+              </div>
+            `)}
+      </div>
+    `;
+  }
+
+  _renderSiteSyncActions(d, live) {
+    const synced = Object.entries(live.synced_roles || {});
+    const enabled = !!(live.enabled);
+    return html`
+      <div class="panel" style="padding:18px;margin-bottom:16px">
+        <h2 class="section-title">Pull / export</h2>
+        ${!enabled
+          ? html`<p class="hint">Enable cross-site Role sync in Setup first.</p>`
+          : html`<p class="hint">
+              ${this._siteSyncIsHub
+                ? "This site is the hub. Peers pull Role membership from here over Tailscale HTTP."
+                : `Pull Role membership from hub ${live.hub_site_id || "(unset)"}.`}
+            </p>`}
+        <div class="toolbar">
+          ${this._siteSyncIsHub
+            ? html`<button class="btn btn-ghost" ?disabled=${this._busy || !enabled}
+                @click=${async () => {
+                  const doc = await this._call("site_sync_export", {});
+                  console.info("Viz Groups hub export", doc);
+                  this._setClipStatus("Hub export ready (see browser console)");
+                }}>Preview hub export</button>`
+            : html`<button class="btn btn-primary" ?disabled=${this._busy || !enabled}
+                @click=${() => this._pullFromHub()}>Sync now from hub</button>`}
+          <button class="btn btn-ghost" ?disabled=${this._busy || !(d.drive && d.drive.folder_path)}
+            @click=${() => this._driveExport()}>Write Drive folder export</button>
+          <button class="btn btn-ghost" ?disabled=${this._busy || !enabled || !(d.drive && d.drive.folder_path)}
+            @click=${() => this._driveImport()}>Import from Drive folder</button>
+        </div>
+        ${live.last_pull ? html`<p class="hint" style="margin-top:10px">Last pull: ${live.last_pull}</p>` : nothing}
+      </div>
+      <div class="panel" style="padding:18px">
+        <h2 class="section-title">Synced Roles</h2>
+        ${synced.length === 0
+          ? html`<p class="hint">No synced Roles on this site yet.</p>`
+          : html`<table>
+              <thead><tr><th>Role</th><th>Status</th><th>Local-only</th></tr></thead>
+              <tbody>
+                ${synced.map(([gid, meta]) => html`
+                  <tr>
+                    <td>
+                      <span class="pill multi-site">${this._renderHaIcon("mdi:earth")}</span>
+                      <strong>${meta.name || gid}</strong>
+                      <div class="hint">${gid}</div>
+                    </td>
+                    <td>${meta.diverged
+                      ? html`<span class="pill diverged">Doesn’t match hub</span>`
+                      : html`<span class="pill">In sync</span>`}</td>
+                    <td>${(meta.local_only_user_ids || []).length || 0}</td>
+                  </tr>
+                `)}
+              </tbody>
+            </table>`}
+      </div>
+    `;
+  }
 }
 
 if (!customElements.get("vizgroups-panel")) {
@@ -4338,4 +4940,5 @@ if (!customElements.get("vizgroups-panel")) {
 } else {
   // Soft-reload / cache-bust: keep existing element class.
 }
+
 
