@@ -63,9 +63,11 @@ def _reload_ws_modules() -> None:
         f"{pkg}.membership",
         f"{pkg}.schemas",
         f"{pkg}.models",
+        f"{pkg}.site_sync",
         f"{pkg}.sync",
         f"{pkg}.lovelace_sync",
         f"{pkg}.store",
+        f"{pkg}.site_sync_transport",
         f"{pkg}.panel",
     ):
         mod = sys.modules.get(mod_name)
@@ -110,8 +112,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _reload_ws_modules()
         from .panel import async_register_panel as _reg_panel
         from .panel import async_register_websocket as _reg_ws
+        from .site_sync_transport import register_export_http_view
+
         _reg_ws(hass)
         await _reg_panel(hass)
+        register_export_http_view(hass)
 
         await runtime.async_prune_users()
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -219,6 +224,8 @@ class GroupsRuntime:
 
     def list_users_for_panel(self) -> list[dict[str, Any]]:
         """Friendly-name-first user rows for the admin UI."""
+        from .site_sync import identities_from_credentials
+
         person_by_user = self._person_names_by_user()
         rows: list[dict[str, Any]] = []
         for user in self._get_users_sync():
@@ -226,11 +233,22 @@ class GroupsRuntime:
                 continue
             person_name = person_by_user.get(user.id)
             name = person_name or user.name or user.id
+            identity = identities_from_credentials(
+                user_id=user.id,
+                name=name,
+                credentials=getattr(user, "credentials", None) or [],
+            )
             rows.append(
                 {
                     "id": user.id,
                     "name": name,
-                    "username": getattr(user, "name", None),
+                    # Prefer real HA username when present; fall back to display name.
+                    "username": identity.get("username")
+                    or getattr(user, "name", None),
+                    "email": identity.get("email") or None,
+                    "oidc_sub": identity.get("oidc_sub") or None,
+                    "provider": identity.get("provider") or None,
+                    "is_oidc": bool(identity.get("oidc_sub")),
                     "is_person": bool(person_name),
                     "is_active": bool(user.is_active),
                     "is_owner": bool(user.is_owner),

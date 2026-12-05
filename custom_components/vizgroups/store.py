@@ -21,6 +21,7 @@ from .membership import (
     sanitize_object_id_part,
 )
 from .models import Binding, Group, MemberRef, SyncMetadata, new_binding, new_group, utcnow_iso
+from .site_sync import empty_site_sync_state, normalize_site_sync_state
 
 
 class GroupsStore:
@@ -32,6 +33,7 @@ class GroupsStore:
         self.groups: dict[str, Group] = {}
         self.bindings: dict[str, Binding] = {}
         self.sync_meta = SyncMetadata()
+        self.site_sync: dict[str, Any] = empty_site_sync_state()
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -46,6 +48,7 @@ class GroupsStore:
             if item.get("id")
         }
         self.sync_meta = SyncMetadata.from_dict(data.get("sync"))
+        self.site_sync = normalize_site_sync_state(data.get("site_sync"))
 
     async def async_save(self) -> None:
         await self._store.async_save(
@@ -53,8 +56,15 @@ class GroupsStore:
                 "groups": [g.to_dict() for g in self.groups.values()],
                 "bindings": [b.to_dict() for b in self.bindings.values()],
                 "sync": self.sync_meta.to_dict(),
+                "site_sync": normalize_site_sync_state(self.site_sync),
             }
         )
+
+    async def async_save_site_sync(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Replace cross-site sync state and persist."""
+        self.site_sync = normalize_site_sync_state(state)
+        await self.async_save()
+        return self.site_sync
 
     def get_group(self, group_id: str) -> Group | None:
         if group_id in self.groups:

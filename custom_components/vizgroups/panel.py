@@ -28,6 +28,7 @@ from .const import (
 )
 from .lovelace_sync import normalize_dashboard_url_path
 from .membership import (
+    GROUP_KIND_ROLE,
     MEMBER_TYPE_GROUP,
     MEMBER_TYPE_USER,
     flatten_group_users,
@@ -36,6 +37,19 @@ from .membership import (
 )
 from .models import GroupExpression, Locator, new_binding, new_group, utcnow_iso
 from .schemas import ws_save_group_schema
+from .site_sync import (
+    accept_proposal,
+    apply_hub_document,
+    build_hub_export_document,
+    hub_nudge_message,
+    is_hub,
+    manual_match,
+    mark_local_only_after_edit,
+    normalize_site_sync_state,
+    propose_auto_matches,
+    sanitize_site_sync_for_panel,
+    unmatch_site,
+)
 from .sync import (
     audit_dashboard_user_visibility,
     build_dashboard_preview_tree,
@@ -125,6 +139,16 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_dashboard_nodes)
     websocket_api.async_register_command(hass, ws_visibility_audit)
     websocket_api.async_register_command(hass, ws_update_options)
+    websocket_api.async_register_command(hass, ws_site_sync_get)
+    websocket_api.async_register_command(hass, ws_site_sync_save)
+    websocket_api.async_register_command(hass, ws_site_sync_match)
+    websocket_api.async_register_command(hass, ws_site_sync_unmatch)
+    websocket_api.async_register_command(hass, ws_site_sync_propose)
+    websocket_api.async_register_command(hass, ws_site_sync_accept_proposal)
+    websocket_api.async_register_command(hass, ws_site_sync_pull)
+    websocket_api.async_register_command(hass, ws_site_sync_export)
+    websocket_api.async_register_command(hass, ws_site_sync_drive_export)
+    websocket_api.async_register_command(hass, ws_site_sync_drive_import)
     bucket["websocket"] = True
 
 
@@ -329,8 +353,15 @@ def panel_snapshot(hass: HomeAssistant) -> dict[str, Any]:
     groups_by_id = {g.id: g for g in runtime.store.groups.values()}
     members_tree = runtime.store.members_tree()
     effective_by_group = runtime.store.members_by_group()
+    site_sync = normalize_site_sync_state(runtime.store.site_sync)
+    synced_roles = site_sync.get("synced_roles") or {}
+    site_sync_enabled = bool(site_sync.get("enabled"))
+    hub_site_id = str(site_sync.get("hub_site_id") or "")
+    this_is_hub = is_hub(site_sync)
     groups = []
     for group in runtime.store.groups.values():
+        role_meta = synced_roles.get(group.id) if site_sync_enabled else None
+        local_only_ids = set((role_meta or {}).get("local_only_user_ids") or [])
         member_rows = []
         nested_group_rows = []
         for member in group.members:
@@ -342,6 +373,8 @@ def panel_snapshot(hass: HomeAssistant) -> dict[str, Any]:
                         "id": member.id,
                         "name": (info or {}).get("name") or member.id,
                         "is_person": bool((info or {}).get("is_person")),
+                        "local_only": member.id in local_only_ids,
+                        "is_oidc": bool((info or {}).get("is_oidc")),
                     }
                 )
             elif member.type == MEMBER_TYPE_GROUP:
@@ -386,6 +419,11 @@ def panel_snapshot(hass: HomeAssistant) -> dict[str, Any]:
                     flatten_group_users(member.id, members_tree)
                 )
         effective_users = effective_by_group.get(group.id, [])
+        multi_site = bool(
+            site_sync_enabled
+            and group.kind == GROUP_KIND_ROLE
+            and role_meta is not None
+        )
         groups.append(
             {
                 **group.to_dict(),
@@ -400,6 +438,19 @@ def panel_snapshot(hass: HomeAssistant) -> dict[str, Any]:
                 "effective_user_ids": effective_users,
                 "effective_user_count": len(effective_users),
                 "nested_groups": nested_group_rows,
+                "multi_site": multi_site,
+                "sync_diverged": bool((role_meta or {}).get("diverged"))
+                if multi_site
+                else False,
+                "sync_local_only_user_ids": sorted(local_only_ids) if multi_site else [],
+                "sync_unmatched_links": list((role_meta or {}).get("unmatched_links") or [])
+                if multi_site
+                else [],
+                "sync_hub_nudge": (
+                    hub_nudge_message(hub_site_id)
+                    if multi_site and not this_is_hub
+                    else None
+                ),
             }
         )
     groups.sort(key=lambda g: g["name"].casefold())
@@ -425,6 +476,8 @@ def panel_snapshot(hass: HomeAssistant) -> dict[str, Any]:
         "dashboards": dashboards,
         "sync": runtime.store.sync_meta.to_dict(),
         "options": dict(runtime.entry.options) if runtime.entry else {},
+        "site_sync": sanitize_site_sync_for_panel(site_sync),
+        "site_sync_is_hub": this_is_hub,
     }
 
 
@@ -485,6 +538,51 @@ def _apply_ws_members(runtime: Any, group: Any, msg: dict[str, Any]) -> None:
     )
 
 
+def _refresh_synced_role_markers(runtime: Any, group: Any) -> None:
+    """Update local-only / diverge markers after a local Role membership edit."""
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    if not state.get("enabled"):
+        return
+    if normalize_kind(getattr(group, "kind", None)) != GROUP_KIND_ROLE:
+        return
+    synced = state.get("synced_roles") or {}
+    if group.id not in synced:
+        return
+    # Hub edits redefine hub membership — clear local-only until next satellite pull.
+    if is_hub(state):
+        links = []
+        from .site_sync import link_id_for_local_user
+
+        for uid in group.member_user_ids:
+            plink = link_id_for_local_user(
+                state.get("person_links") or [],
+                local_site_id=str(state.get("local_site_id") or ""),
+                user_id=uid,
+            )
+            if plink:
+                links.append(plink)
+        synced[group.id] = {
+            **synced[group.id],
+            "hub_member_links": links,
+            "local_only_user_ids": [],
+            "unmatched_links": [],
+            "diverged": False,
+            "name": group.name,
+            "icon": group.icon,
+            "description": group.description,
+            "hub_updated": utcnow_iso(),
+        }
+    else:
+        synced[group.id] = mark_local_only_after_edit(
+            synced_meta=synced.get(group.id),
+            member_user_ids=group.member_user_ids,
+            person_links=state.get("person_links") or [],
+            local_site_id=str(state.get("local_site_id") or ""),
+        )
+    state["synced_roles"] = synced
+    runtime.store.site_sync = state
+
+
 @websocket_api.websocket_command(ws_save_group_schema(DOMAIN))
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -518,6 +616,7 @@ async def ws_save_group(
         _apply_kind(existing)
         _apply_ws_members(runtime, existing, msg)
         existing.updated = utcnow_iso()
+        _refresh_synced_role_markers(runtime, existing)
         await runtime.store.upsert_group(existing)
     else:
         lookup_id = previous_id or group_id
@@ -531,6 +630,7 @@ async def ws_save_group(
             _apply_kind(existing)
             _apply_ws_members(runtime, existing, msg)
             existing.updated = utcnow_iso()
+            _refresh_synced_role_markers(runtime, existing)
             await runtime.store.upsert_group(existing)
         else:
             group = new_group(
@@ -800,3 +900,461 @@ async def ws_update_options(
     runtime.entry = entry
     runtime.sync_engine.options = dict(options)
     connection.send_result(msg["id"], panel_snapshot(hass))
+
+
+def _merge_site_sync_config(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Merge a panel save payload into site_sync state (preserve peer tokens)."""
+    state = normalize_site_sync_state(current)
+    if "enabled" in patch:
+        state["enabled"] = bool(patch["enabled"])
+    if "local_site_id" in patch:
+        state["local_site_id"] = str(patch.get("local_site_id") or "").strip()
+    if "hub_site_id" in patch:
+        state["hub_site_id"] = str(patch.get("hub_site_id") or "").strip()
+    if "transport" in patch:
+        state["transport"] = str(patch.get("transport") or state["transport"]).strip()
+    if "auto_provision" in patch:
+        state["auto_provision"] = bool(patch["auto_provision"])
+    if "drive" in patch and isinstance(patch["drive"], dict):
+        drive = dict(state.get("drive") or {})
+        drive.update(
+            {
+                k: patch["drive"][k]
+                for k in ("enabled", "folder_path")
+                if k in patch["drive"]
+            }
+        )
+        state["drive"] = drive
+    if "peers" in patch and isinstance(patch["peers"], list):
+        old_by_id = {
+            str(p.get("site_id") or ""): p for p in (state.get("peers") or [])
+        }
+        peers: list[dict[str, Any]] = []
+        for raw in patch["peers"]:
+            if not isinstance(raw, dict):
+                continue
+            site_id = str(raw.get("site_id") or "").strip()
+            if not site_id:
+                continue
+            prev = old_by_id.get(site_id) or {}
+            token = str(raw.get("token") or "").strip()
+            if not token:
+                token = str(prev.get("token") or "")
+            peers.append(
+                {
+                    "site_id": site_id,
+                    "label": str(raw.get("label") or site_id).strip(),
+                    "base_url": str(raw.get("base_url") or "").strip().rstrip("/"),
+                    "token": token,
+                    "has_token": bool(token),
+                    "last_sync": raw.get("last_sync", prev.get("last_sync")),
+                    "last_error": raw.get("last_error", prev.get("last_error")),
+                    "reachable": raw.get("reachable", prev.get("reachable")),
+                }
+            )
+        state["peers"] = peers
+    if "person_links" in patch and isinstance(patch["person_links"], list):
+        state["person_links"] = list(patch["person_links"])
+    return normalize_site_sync_state(state)
+
+
+async def _async_apply_role_plans(runtime: Any, plans: list[dict[str, Any]]) -> None:
+    """Apply hub Role membership plans locally (create missing Role groups)."""
+    from .models import MemberRef
+
+    for plan in plans:
+        gid = plan["group_id"]
+        group = runtime.store.get_group(gid)
+        if group is None:
+            group = new_group(
+                name=plan["name"] or gid,
+                group_id=gid,
+                description=plan.get("description") or "",
+                icon=plan.get("icon") or "mdi:account-group",
+                kind=GROUP_KIND_ROLE,
+                member_user_ids=list(plan.get("member_user_ids") or []),
+            )
+        else:
+            # Never overwrite Access groups.
+            if normalize_kind(group.kind) not in (GROUP_KIND_ROLE, None):
+                continue
+            group.kind = GROUP_KIND_ROLE
+            if plan.get("name"):
+                group.name = plan["name"]
+            if plan.get("icon"):
+                group.icon = plan["icon"]
+            if plan.get("description") is not None:
+                group.description = plan["description"]
+            group.members = [
+                MemberRef.user(uid) for uid in (plan.get("member_user_ids") or [])
+            ]
+            group.updated = utcnow_iso()
+        await runtime.store.upsert_group(group)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/site_sync_get"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_get(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    connection.send_result(msg["id"], panel_snapshot(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_save",
+        vol.Optional("enabled"): cv.boolean,
+        vol.Optional("local_site_id"): str,
+        vol.Optional("hub_site_id"): str,
+        vol.Optional("transport"): str,
+        vol.Optional("auto_provision"): cv.boolean,
+        vol.Optional("peers"): list,
+        vol.Optional("person_links"): list,
+        vol.Optional("drive"): dict,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_save(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    runtime = _runtime(hass)
+    patch = {k: v for k, v in msg.items() if k not in ("id", "type")}
+    merged = _merge_site_sync_config(runtime.store.site_sync, patch)
+    await runtime.store.async_save_site_sync(merged)
+    connection.send_result(msg["id"], panel_snapshot(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_match",
+        vol.Required("local_user_id"): str,
+        vol.Required("remote_site_id"): str,
+        vol.Required("remote_user_id"): str,
+        vol.Optional("label"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_match(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    runtime = _runtime(hass)
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    local_site = str(state.get("local_site_id") or "").strip()
+    if not local_site:
+        connection.send_error(msg["id"], "no_local_site", "Set this site’s id first")
+        return
+    try:
+        links = manual_match(
+            list(state.get("person_links") or []),
+            local_site_id=local_site,
+            local_user_id=str(msg["local_user_id"]),
+            remote_site_id=str(msg["remote_site_id"]),
+            remote_user_id=str(msg["remote_user_id"]),
+            label=str(msg.get("label") or ""),
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "match_failed", str(err))
+        return
+    state["person_links"] = links
+    await runtime.store.async_save_site_sync(state)
+    connection.send_result(msg["id"], panel_snapshot(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_unmatch",
+        vol.Required("person_link_id"): str,
+        vol.Optional("site_id"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_unmatch(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    runtime = _runtime(hass)
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    state["person_links"] = unmatch_site(
+        list(state.get("person_links") or []),
+        person_link_id=str(msg["person_link_id"]),
+        site_id=(str(msg["site_id"]) if msg.get("site_id") else None),
+    )
+    await runtime.store.async_save_site_sync(state)
+    connection.send_result(msg["id"], panel_snapshot(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_propose",
+        vol.Required("remote_site_id"): str,
+        vol.Optional("remote_users"): list,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_propose(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Propose auto-matches against a peer user directory (caller-supplied)."""
+    runtime = _runtime(hass)
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    local_site = str(state.get("local_site_id") or "").strip()
+    remote_site = str(msg["remote_site_id"]).strip()
+    if not local_site or not remote_site:
+        connection.send_error(msg["id"], "sites_required", "Local and remote site ids required")
+        return
+    remote_users = list(msg.get("remote_users") or [])
+    # If the peer is reachable, try pulling its export for identity rows via person_links only.
+    result = propose_auto_matches(
+        runtime.list_users_for_panel(),
+        remote_users,
+        local_site_id=local_site,
+        remote_site_id=remote_site,
+        existing_links=state.get("person_links") or [],
+    )
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_accept_proposal",
+        vol.Required("proposal"): dict,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_accept_proposal(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    runtime = _runtime(hass)
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    try:
+        state["person_links"] = accept_proposal(
+            list(state.get("person_links") or []), msg["proposal"]
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "accept_failed", str(err))
+        return
+    await runtime.store.async_save_site_sync(state)
+    connection.send_result(msg["id"], panel_snapshot(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_export",
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_export(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    runtime = _runtime(hass)
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    roles = [g.to_dict() for g in runtime.store.groups.values() if g.kind == GROUP_KIND_ROLE]
+    doc = build_hub_export_document(state=state, role_groups=roles)
+    connection.send_result(msg["id"], doc)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_pull",
+        vol.Optional("dry_run"): cv.boolean,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_pull(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Pull Role membership from the configured hub over Tailscale HTTP."""
+    from .site_sync_transport import async_pull_hub_document
+
+    runtime = _runtime(hass)
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    if not state.get("enabled"):
+        connection.send_error(msg["id"], "disabled", "Cross-site Role sync is disabled")
+        return
+    if is_hub(state):
+        connection.send_error(
+            msg["id"], "is_hub", "This site is the hub — peers pull from here"
+        )
+        return
+    hub_id = str(state.get("hub_site_id") or "").strip()
+    peer = next(
+        (p for p in (state.get("peers") or []) if p.get("site_id") == hub_id),
+        None,
+    )
+    if not peer or not peer.get("base_url") or not peer.get("token"):
+        connection.send_error(
+            msg["id"],
+            "hub_peer",
+            "Add the hub peer with base URL and access token first",
+        )
+        return
+    try:
+        document = await async_pull_hub_document(
+            hass, base_url=str(peer["base_url"]), token=str(peer["token"])
+        )
+    except Exception as err:  # noqa: BLE001
+        state["last_error"] = str(err)
+        peer["last_error"] = str(err)
+        peer["reachable"] = False
+        await runtime.store.async_save_site_sync(state)
+        connection.send_error(msg["id"], "pull_failed", str(err))
+        return
+
+    local_members = {
+        g.id: list(g.member_user_ids)
+        for g in runtime.store.groups.values()
+        if g.kind == GROUP_KIND_ROLE
+    }
+    try:
+        applied = apply_hub_document(
+            state=state, document=document, local_role_members=local_members
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "apply_failed", str(err))
+        return
+
+    peer["reachable"] = True
+    peer["last_error"] = None
+    peer["last_sync"] = utcnow_iso()
+    new_state = applied["state"]
+    # Preserve tokens from previous peer rows.
+    new_state["peers"] = state["peers"]
+    dry_run = bool(msg.get("dry_run", False))
+    if not dry_run:
+        await runtime.store.async_save_site_sync(new_state)
+        await _async_apply_role_plans(runtime, applied["plans"])
+        await runtime.async_refresh_sensors()
+        await runtime.async_maybe_autosync()
+    connection.send_result(
+        msg["id"],
+        {
+            "dry_run": dry_run,
+            "plans": applied["plans"],
+            "snapshot": panel_snapshot(hass),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_drive_export",
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_drive_export(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Optional Drive scaffold: write hub export JSON to a configured folder."""
+    from .site_sync_transport import async_export_drive_file
+
+    runtime = _runtime(hass)
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    drive = state.get("drive") or {}
+    folder = str(drive.get("folder_path") or "").strip()
+    if not folder:
+        connection.send_error(
+            msg["id"],
+            "no_folder",
+            "Set a local folder path for Drive-scaffold export first",
+        )
+        return
+    roles = [g.to_dict() for g in runtime.store.groups.values() if g.kind == GROUP_KIND_ROLE]
+    doc = build_hub_export_document(state=state, role_groups=roles)
+    try:
+        path = await async_export_drive_file(hass, doc, folder)
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "export_failed", str(err))
+        return
+    drive["last_export"] = utcnow_iso()
+    drive["enabled"] = True
+    state["drive"] = drive
+    await runtime.store.async_save_site_sync(state)
+    connection.send_result(msg["id"], {"path": path, "snapshot": panel_snapshot(hass)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/site_sync_drive_import",
+        vol.Optional("dry_run"): cv.boolean,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_site_sync_drive_import(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Optional Drive scaffold: import hub JSON from a configured folder."""
+    from .site_sync_transport import async_import_drive_file
+
+    runtime = _runtime(hass)
+    state = normalize_site_sync_state(runtime.store.site_sync)
+    if not state.get("enabled"):
+        connection.send_error(msg["id"], "disabled", "Cross-site Role sync is disabled")
+        return
+    drive = state.get("drive") or {}
+    folder = str(drive.get("folder_path") or "").strip()
+    if not folder:
+        connection.send_error(msg["id"], "no_folder", "Set a local folder path first")
+        return
+    try:
+        document = await async_import_drive_file(hass, folder)
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "import_failed", str(err))
+        return
+    local_members = {
+        g.id: list(g.member_user_ids)
+        for g in runtime.store.groups.values()
+        if g.kind == GROUP_KIND_ROLE
+    }
+    try:
+        applied = apply_hub_document(
+            state=state, document=document, local_role_members=local_members
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "apply_failed", str(err))
+        return
+    dry_run = bool(msg.get("dry_run", False))
+    if not dry_run:
+        new_state = applied["state"]
+        drive["last_import"] = utcnow_iso()
+        new_state["drive"] = drive
+        await runtime.store.async_save_site_sync(new_state)
+        await _async_apply_role_plans(runtime, applied["plans"])
+        await runtime.async_refresh_sensors()
+        await runtime.async_maybe_autosync()
+    connection.send_result(
+        msg["id"],
+        {
+            "dry_run": dry_run,
+            "plans": applied["plans"],
+            "snapshot": panel_snapshot(hass),
+        },
+    )
