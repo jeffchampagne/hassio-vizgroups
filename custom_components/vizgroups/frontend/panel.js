@@ -3607,6 +3607,14 @@ class VizGroupsPanel extends LitElement {
               ? html`<span class="pill diverged">Doesn’t match hub</span>`
               : nothing}
           </div>
+          <div class="field"><label>Type</label>
+            <select .value=${kind || ""}
+              @change=${(e) => this._changeDraftKind(e.target.value)}>
+              <option value=${GROUP_KIND_ROLE}>Role</option>
+              <option value=${GROUP_KIND_PERMISSION}>Access group</option>
+            </select>
+            <span class="hint">Roles hold people. Access groups control what those roles can see.</span>
+          </div>
           <div class="field"><label>Name</label>
             <input .value=${d.name} @input=${this._onNameInput} />
           </div>
@@ -3623,14 +3631,6 @@ class VizGroupsPanel extends LitElement {
                 placeholder=${suggested || "auto-from-name"}
                 readonly
               />
-            </div>
-            <div class="field"><label>Change type</label>
-              <select .value=${kind}
-                @change=${(e) => this._changeDraftKind(e.target.value)}>
-                <option value=${GROUP_KIND_ROLE}>Role</option>
-                <option value=${GROUP_KIND_PERMISSION}>Access group</option>
-              </select>
-              <span class="hint">Changing type can remove nested members or affect visibility.</span>
             </div>
           </details>
           <div class="toolbar">
@@ -4505,7 +4505,7 @@ class VizGroupsPanel extends LitElement {
     const local = (d.local_site_id || "").trim();
     if (local) {
       ids.add(local);
-      out.push({ site_id: local, label: `${local} (this site)` });
+      out.push({ site_id: local, label: `This site (${local})` });
     }
     for (const p of d.peers || []) {
       const sid = (p.site_id || "").trim();
@@ -4661,6 +4661,21 @@ class VizGroupsPanel extends LitElement {
   }
 
   _renderSiteSyncSetup(d, live, peerOpts) {
+    const transport = d.transport || "tailscale";
+    const isTailscale = transport === "tailscale";
+    const isDrive = transport === "drive";
+    const localId = (d.local_site_id || "").trim();
+    const hubId = (d.hub_site_id || "").trim();
+    const thisIsHub = !!(localId && hubId && localId === hubId);
+    const hubOptions = peerOpts.map((p) => {
+      const isLocal = !!(localId && p.site_id === localId);
+      return {
+        site_id: p.site_id,
+        label: isLocal
+          ? `This site is the hub (${p.site_id})`
+          : (p.label || p.site_id),
+      };
+    });
     return html`
       <div class="panel" style="padding:18px;margin-bottom:16px">
         <div class="toggle-row">
@@ -4675,30 +4690,46 @@ class VizGroupsPanel extends LitElement {
               <label>This site id</label>
               <input placeholder="site-a"
                 .value=${d.local_site_id}
-                @input=${(e) => (this._siteSyncDraft = { ...d, local_site_id: e.target.value })} />
+                @input=${(e) => {
+                  const nextLocal = e.target.value;
+                  const prevLocal = (d.local_site_id || "").trim();
+                  const prevHub = (d.hub_site_id || "").trim();
+                  const patch = { ...d, local_site_id: nextLocal };
+                  // Keep hub pointing at this site when it already was the hub.
+                  if (prevLocal && prevHub === prevLocal) {
+                    patch.hub_site_id = (nextLocal || "").trim();
+                  }
+                  this._siteSyncDraft = patch;
+                }} />
             </div>
             <div class="field">
               <label>Hub site</label>
               <select .value=${d.hub_site_id}
                 @change=${(e) => (this._siteSyncDraft = { ...d, hub_site_id: e.target.value })}>
                 <option value="">Select hub…</option>
-                ${peerOpts.map((p) => html`
+                ${hubOptions.map((p) => html`
                   <option value=${p.site_id} ?selected=${p.site_id === d.hub_site_id}>${p.label}</option>
                 `)}
-                ${(d.local_site_id || "").trim() && !peerOpts.some((p) => p.site_id === d.local_site_id)
-                  ? html`<option value=${d.local_site_id}>${d.local_site_id} (this site)</option>`
-                  : nothing}
               </select>
-              <span class="hint">Hub owns Role membership. Peers pull from the hub.</span>
+              <span class="hint">
+                ${!localId
+                  ? "Set This site id first, then pick “This site is the hub” — or choose a peer hub."
+                  : thisIsHub
+                    ? "This site is the hub. It owns Role membership; peers pull from here."
+                    : hubId
+                      ? "Hub owns Role membership. Peers pull from the hub. Pick “This site is the hub” to designate this instance."
+                      : "Pick “This site is the hub” to make this instance the hub, or choose a peer hub. Leaving blank means no hub yet."}
+              </span>
             </div>
           </div>
           <div class="field">
             <label>Transport</label>
-            <select .value=${d.transport}
+            <select .value=${transport}
               @change=${(e) => (this._siteSyncDraft = { ...d, transport: e.target.value })}>
               <option value="tailscale">Tailscale / direct HTTP (primary)</option>
               <option value="drive">Shared folder / Drive scaffold</option>
             </select>
+            <span class="hint">Only options for the selected transport are shown below.</span>
           </div>
           <div class="toggle-row">
             <input id="hg-ss-provision" type="checkbox" .checked=${!!d.auto_provision}
@@ -4706,52 +4737,80 @@ class VizGroupsPanel extends LitElement {
             <label for="hg-ss-provision">Auto-provision missing users (keep off — prefer OIDC first login)</label>
           </div>
         </div>
-        <h2 class="section-title">Peer sites</h2>
-        <p class="hint">Use stable site ids and peer base URLs (placeholders like site-b.example.com). Store a long-lived access token per peer on this instance only.</p>
-        ${(d.peers || []).map((p, idx) => html`
-          <div class="peer-card">
-            <div class="site-form">
-              <div class="row-2">
-                <div class="field"><label>Site id</label>
-                  <input placeholder="site-b" .value=${p.site_id}
-                    @input=${(e) => this._updatePeer(idx, { site_id: e.target.value })} />
+        ${isTailscale ? html`
+          <h2 class="section-title">Peer sites</h2>
+          <p class="hint">Use stable site ids and peer base URLs (placeholders like site-b.example.com). Store a long-lived access token per peer on this instance only.</p>
+          ${(d.peers || []).map((p, idx) => html`
+            <div class="peer-card">
+              <div class="site-form">
+                <div class="row-2">
+                  <div class="field"><label>Site id</label>
+                    <input placeholder="site-b" .value=${p.site_id}
+                      @input=${(e) => this._updatePeer(idx, { site_id: e.target.value })} />
+                  </div>
+                  <div class="field"><label>Label</label>
+                    <input placeholder="Site B" .value=${p.label}
+                      @input=${(e) => this._updatePeer(idx, { label: e.target.value })} />
+                  </div>
                 </div>
-                <div class="field"><label>Label</label>
-                  <input placeholder="Site B" .value=${p.label}
-                    @input=${(e) => this._updatePeer(idx, { label: e.target.value })} />
+                <div class="field"><label>Base URL</label>
+                  <input placeholder="http://site-b.example.com:8123" .value=${p.base_url}
+                    @input=${(e) => this._updatePeer(idx, { base_url: e.target.value })} />
                 </div>
+                <div class="field"><label>Access token ${p.has_token ? "(saved — leave blank to keep)" : ""}</label>
+                  <input type="password" autocomplete="off" placeholder="HA long-lived token"
+                    .value=${p.token || ""}
+                    @input=${(e) => this._updatePeer(idx, { token: e.target.value })} />
+                </div>
+                ${p.last_sync ? html`<div class="hint">Last sync: ${p.last_sync}</div>` : nothing}
+                ${p.last_error ? html`<div class="error">${p.last_error}</div>` : nothing}
               </div>
-              <div class="field"><label>Base URL</label>
-                <input placeholder="http://site-b.example.com:8123" .value=${p.base_url}
-                  @input=${(e) => this._updatePeer(idx, { base_url: e.target.value })} />
+              <div class="toolbar">
+                <button type="button" class="btn btn-danger btn-sm" @click=${() => this._removePeer(idx)}>Remove peer</button>
               </div>
-              <div class="field"><label>Access token ${p.has_token ? "(saved — leave blank to keep)" : ""}</label>
-                <input type="password" autocomplete="off" placeholder="HA long-lived token"
-                  .value=${p.token || ""}
-                  @input=${(e) => this._updatePeer(idx, { token: e.target.value })} />
-              </div>
-              ${p.last_sync ? html`<div class="hint">Last sync: ${p.last_sync}</div>` : nothing}
-              ${p.last_error ? html`<div class="error">${p.last_error}</div>` : nothing}
             </div>
-            <div class="toolbar">
-              <button type="button" class="btn btn-danger btn-sm" @click=${() => this._removePeer(idx)}>Remove peer</button>
-            </div>
+          `)}
+          <div class="toolbar">
+            <button type="button" class="btn btn-ghost" @click=${() => this._addPeerRow()}>Add peer</button>
           </div>
-        `)}
-        <div class="toolbar">
-          <button type="button" class="btn btn-ghost" @click=${() => this._addPeerRow()}>Add peer</button>
-        </div>
-        <h2 class="section-title" style="margin-top:18px">Drive folder (optional)</h2>
-        <p class="hint">No cloud secrets in Viz Groups. Point a local folder that your Drive/rclone tool mirrors.</p>
-        <div class="field">
-          <label>Local folder path</label>
-          <input placeholder="vizgroups-sync"
-            .value=${(d.drive && d.drive.folder_path) || ""}
-            @input=${(e) => (this._siteSyncDraft = {
-              ...d,
-              drive: { ...(d.drive || {}), folder_path: e.target.value, enabled: !!e.target.value },
-            })} />
-        </div>
+        ` : nothing}
+        ${isDrive ? html`
+          <h2 class="section-title" style="margin-top:18px">Other sites (ids)</h2>
+          <p class="hint">Site ids for hub selection and people links. Drive sync uses the shared folder below — no peer URLs or tokens.</p>
+          ${(d.peers || []).map((p, idx) => html`
+            <div class="peer-card">
+              <div class="site-form">
+                <div class="row-2">
+                  <div class="field"><label>Site id</label>
+                    <input placeholder="site-b" .value=${p.site_id}
+                      @input=${(e) => this._updatePeer(idx, { site_id: e.target.value })} />
+                  </div>
+                  <div class="field"><label>Label</label>
+                    <input placeholder="Site B" .value=${p.label}
+                      @input=${(e) => this._updatePeer(idx, { label: e.target.value })} />
+                  </div>
+                </div>
+              </div>
+              <div class="toolbar">
+                <button type="button" class="btn btn-danger btn-sm" @click=${() => this._removePeer(idx)}>Remove</button>
+              </div>
+            </div>
+          `)}
+          <div class="toolbar">
+            <button type="button" class="btn btn-ghost" @click=${() => this._addPeerRow()}>Add site</button>
+          </div>
+          <h2 class="section-title" style="margin-top:18px">Drive folder</h2>
+          <p class="hint">No cloud secrets in Viz Groups. Point a local folder that your Drive/rclone tool mirrors.</p>
+          <div class="field">
+            <label>Local folder path</label>
+            <input placeholder="vizgroups-sync"
+              .value=${(d.drive && d.drive.folder_path) || ""}
+              @input=${(e) => (this._siteSyncDraft = {
+                ...d,
+                drive: { ...(d.drive || {}), folder_path: e.target.value, enabled: !!e.target.value },
+              })} />
+          </div>
+        ` : nothing}
         ${live.last_error ? html`<div class="error" style="margin-top:12px">${live.last_error}</div>` : nothing}
         <div class="toolbar" style="margin-top:16px">
           <button class="btn btn-primary" ?disabled=${this._busy} @click=${() => this._saveSiteSync()}>Save settings</button>
@@ -4881,30 +4940,44 @@ class VizGroupsPanel extends LitElement {
   _renderSiteSyncActions(d, live) {
     const synced = Object.entries(live.synced_roles || {});
     const enabled = !!(live.enabled);
+    const transport = d.transport || live.transport || "tailscale";
+    const isTailscale = transport === "tailscale";
+    const isDrive = transport === "drive";
+    const driveReady = !!(d.drive && d.drive.folder_path);
     return html`
       <div class="panel" style="padding:18px;margin-bottom:16px">
         <h2 class="section-title">Pull / export</h2>
         ${!enabled
           ? html`<p class="hint">Enable cross-site Role sync in Setup first.</p>`
           : html`<p class="hint">
-              ${this._siteSyncIsHub
-                ? "This site is the hub. Peers pull Role membership from here over Tailscale HTTP."
-                : `Pull Role membership from hub ${live.hub_site_id || "(unset)"}.`}
+              ${isTailscale
+                ? (this._siteSyncIsHub
+                  ? "This site is the hub. Peers pull Role membership from here over Tailscale / direct HTTP."
+                  : `Pull Role membership from hub ${live.hub_site_id || "(unset)"} over Tailscale / direct HTTP.`)
+                : (this._siteSyncIsHub
+                  ? "This site is the hub. Export Role membership to the shared Drive folder for peers to import."
+                  : `Import Role membership from the shared Drive folder (hub ${live.hub_site_id || "(unset)"}).`)}
             </p>`}
         <div class="toolbar">
-          ${this._siteSyncIsHub
-            ? html`<button class="btn btn-ghost" ?disabled=${this._busy || !enabled}
-                @click=${async () => {
-                  const doc = await this._call("site_sync_export", {});
-                  console.info("Viz Groups hub export", doc);
-                  this._setClipStatus("Hub export ready (see browser console)");
-                }}>Preview hub export</button>`
-            : html`<button class="btn btn-primary" ?disabled=${this._busy || !enabled}
-                @click=${() => this._pullFromHub()}>Sync now from hub</button>`}
-          <button class="btn btn-ghost" ?disabled=${this._busy || !(d.drive && d.drive.folder_path)}
-            @click=${() => this._driveExport()}>Write Drive folder export</button>
-          <button class="btn btn-ghost" ?disabled=${this._busy || !enabled || !(d.drive && d.drive.folder_path)}
-            @click=${() => this._driveImport()}>Import from Drive folder</button>
+          ${isTailscale
+            ? (this._siteSyncIsHub
+              ? html`<button class="btn btn-ghost" ?disabled=${this._busy || !enabled}
+                  @click=${async () => {
+                    const doc = await this._call("site_sync_export", {});
+                    console.info("Viz Groups hub export", doc);
+                    this._setClipStatus("Hub export ready (see browser console)");
+                  }}>Preview hub export</button>`
+              : html`<button class="btn btn-primary" ?disabled=${this._busy || !enabled}
+                  @click=${() => this._pullFromHub()}>Sync now from hub</button>`)
+            : nothing}
+          ${isDrive
+            ? html`
+                <button class="btn btn-ghost" ?disabled=${this._busy || !driveReady}
+                  @click=${() => this._driveExport()}>Write Drive folder export</button>
+                <button class="btn btn-ghost" ?disabled=${this._busy || !enabled || !driveReady}
+                  @click=${() => this._driveImport()}>Import from Drive folder</button>
+              `
+            : nothing}
         </div>
         ${live.last_pull ? html`<p class="hint" style="margin-top:10px">Last pull: ${live.last_pull}</p>` : nothing}
       </div>

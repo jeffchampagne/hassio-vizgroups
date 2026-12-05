@@ -162,11 +162,11 @@ YAML-mode dashboards work when Viz Groups can find a writable YAML path. Otherwi
 Off by default. Open the **Cross-site** tab in the Viz Groups panel to enable it.
 
 - Syncs **Role** membership only. **Access** groups and Manage visibility bindings stay on each site.
-- Choose a **hub** site in the UI. Peers pull Role membership from the hub.
+- Choose a **hub** site in the UI. To make **this** instance the hub, set **This site id**, then pick **This site is the hub** in Hub site (do not leave Hub site blank). Peers pull Role membership from the hub.
 - Synced Roles show a **multi-site** icon. On non-hub sites you can still edit locally; the UI warns and nudges you to edit on the hub for changes that should apply everywhere.
 - Members that exist only on a satellite are marked **local-only**. If a Role doesn’t match the hub, the group is marked too.
 - Identity matching prefers a hashed OIDC `sub` (same issuer assumed across sites), with required **manual match / unmatch** as a fallback. Local usernames can also auto-match when unique.
-- Transport: direct HTTP between peers (for example over a private network / Tailscale) is primary. An optional **shared folder** export/import path is available for Drive-style mirrors — Viz Groups does not store cloud API secrets.
+- Transport: pick **Tailscale / direct HTTP** or **Shared folder / Drive**. The Setup and Sync screens only show options for the selected transport (peer URLs/tokens vs Drive folder). Viz Groups does not store cloud API secrets.
 - Peer tokens stay in this Home Assistant instance’s `.storage`. Do not put real hostnames, tokens, or emails in public docs; use placeholders such as `site-a`, `site-b`, and `http://site-b.example.com:8123`.
 
 ### How sync writes visibility

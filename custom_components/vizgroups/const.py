@@ -35,7 +35,7 @@ EVENT_MEMBERSHIP_CHANGED = f"{DOMAIN}_membership_changed"
 
 PANEL_PATH = "vizgroups"
 PANEL_ELEMENT = "vizgroups-panel"
-PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=site-sync1"
+PANEL_MODULE_URL = f"/{DOMAIN}/panel.js?v=transport-vis1"
 PANEL_ICON = "mdi:account-group"
 
 # Cross-site Role sync (optional / off by default).
